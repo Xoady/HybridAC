@@ -5,12 +5,12 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 public record PluginConfig(
@@ -49,25 +49,29 @@ public record PluginConfig(
     public record Storage(String sqlitePath, String datasetDirectory, String sessionDirectory) {
     }
 
-    public record Action(String type, double multiplier, long durationSeconds, List<String> commands) {
-        public String normalizedType() {
-            return type == null ? "" : type.toUpperCase(Locale.ROOT);
-        }
-    }
-
-    public record Threshold(double value, List<Action> actions) {
-    }
-
     public record Punishment(
-            boolean alertOnly,
-            int minimumIntervalSeconds,
-            long sessionWindowSeconds,
-            List<Threshold> thresholds
+            boolean enabled,
+            long resetSeconds,
+            long cooldownSeconds,
+            Map<Integer, List<String>> flags
     ) {
         public Punishment {
-            thresholds = thresholds.stream()
-                    .sorted(Comparator.comparingDouble(Threshold::value))
-                    .toList();
+            Map<Integer, List<String>> copy = new TreeMap<>();
+            if (flags != null) {
+                for (Map.Entry<Integer, List<String>> entry : flags.entrySet()) {
+                    if (entry.getKey() == null || entry.getKey() <= 0 || entry.getValue() == null) {
+                        continue;
+                    }
+                    List<String> cleaned = entry.getValue().stream()
+                            .filter(cmd -> cmd != null && !cmd.isBlank())
+                            .map(String::trim)
+                            .toList();
+                    if (!cleaned.isEmpty()) {
+                        copy.put(entry.getKey(), cleaned);
+                    }
+                }
+            }
+            flags = Collections.unmodifiableMap(copy);
         }
     }
 
@@ -157,39 +161,35 @@ public record PluginConfig(
 
     private static Punishment parsePunishment(ConfigurationSection punishSec) {
         if (punishSec == null) {
-            return new Punishment(false, 30, 15L, List.of());
+            return new Punishment(true, 60L, 5L, Map.of());
         }
-        boolean alertOnly = punishSec.getBoolean("alert-only", false);
-        int minInterval = clampInt(punishSec.getInt("minimum-punish-interval-seconds", 30), 0, 3600);
-        ConfigurationSection mlDet = punishSec.getConfigurationSection("detections.ml");
-        long sessionWindow = punishSec.contains("session-window-seconds")
-                ? punishSec.getLong("session-window-seconds", 15L)
-                : (mlDet != null ? mlDet.getLong("session-window-seconds", 15L) : 15L);
-        List<Map<?, ?>> rawThresholds = punishSec.contains("thresholds")
-                ? punishSec.getMapList("thresholds")
-                : (mlDet != null ? mlDet.getMapList("thresholds") : List.of());
+        boolean enabled = punishSec.getBoolean("enabled", true);
+        long resetSeconds = Math.max(0L, Math.min(86_400L, punishSec.getLong("reset-seconds", 60L)));
+        long cooldownSeconds = Math.max(0L, Math.min(3_600L, punishSec.getLong("cooldown-seconds", 5L)));
 
-        List<Threshold> thresholds = new ArrayList<>();
-        for (Map<?, ?> entry : rawThresholds) {
-            double value = clampDouble(toDouble(entry.get("threshold"), 100.0D), 0.0D, 100.0D);
-            List<Action> actions = new ArrayList<>();
-            Object actionsObj = entry.get("actions");
-            if (actionsObj instanceof List<?> list) {
-                for (Object item : list) {
-                    if (!(item instanceof Map<?, ?> map)) {
-                        continue;
-                    }
-                    actions.add(new Action(
-                            map.get("type") == null ? "COMMAND" : String.valueOf(map.get("type")),
-                            toDouble(map.get("multiplier"), 1.0D),
-                            Math.max(1L, toLong(map.get("duration-seconds"), 15L)),
-                            toStringList(map.get("commands"))
-                    ));
+        Map<Integer, List<String>> flags = new TreeMap<>();
+        ConfigurationSection flagsSec = punishSec.getConfigurationSection("flags");
+        if (flagsSec != null) {
+            for (String key : flagsSec.getKeys(false)) {
+                int flagNumber;
+                try {
+                    flagNumber = Integer.parseInt(key.trim());
+                } catch (NumberFormatException ignored) {
+                    continue;
+                }
+                if (flagNumber <= 0) {
+                    continue;
+                }
+                List<String> commands = toStringList(flagsSec.get(key)).stream()
+                        .filter(cmd -> cmd != null && !cmd.isBlank())
+                        .map(String::trim)
+                        .toList();
+                if (!commands.isEmpty()) {
+                    flags.put(flagNumber, commands);
                 }
             }
-            thresholds.add(new Threshold(value, actions));
         }
-        return new Punishment(alertOnly, minInterval, Math.max(1L, sessionWindow), thresholds);
+        return new Punishment(enabled, resetSeconds, cooldownSeconds, flags);
     }
 
     private static Menu parseMenu(ConfigurationSection menuSec) {
@@ -229,40 +229,10 @@ public record PluginConfig(
         return Double.isFinite(value) ? MathUtil.clamp(value, 0.0D, 1.0D) : fallback;
     }
 
-    private static double clampDouble(double value, double min, double max) {
-        return Double.isFinite(value) ? MathUtil.clamp(value, min, max) : min;
-    }
-
     private static List<String> toStringList(Object value) {
         if (value instanceof List<?> entries) {
             return entries.stream().map(String::valueOf).toList();
         }
         return value == null ? List.of() : List.of(String.valueOf(value));
-    }
-
-    private static double toDouble(Object value, double fallback) {
-        if (value instanceof Number number) {
-            return number.doubleValue();
-        }
-        if (value != null) {
-            try {
-                return Double.parseDouble(String.valueOf(value));
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        return fallback;
-    }
-
-    private static long toLong(Object value, long fallback) {
-        if (value instanceof Number number) {
-            return number.longValue();
-        }
-        if (value != null) {
-            try {
-                return Long.parseLong(String.valueOf(value));
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        return fallback;
     }
 }

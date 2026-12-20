@@ -9,7 +9,7 @@
 - **Зависимости:** `ProtocolLib` не требуется. Опционально поддерживается `PlaceholderAPI` (`%hybridac_alerts%`).
 - **Модерация:** алерты (`/hac alerts`), action bar-монитор (`/hac monitor`), GUI подозреваемых (`/hac menu`), списки (`/hac suspicious <list|top|flagged>`).
 - **Сбор датасетов:** ручная запись и отправка размеченных сессий (`/hac datacollector <record|status|stop>`), локальный экспорт в `snake_case` JSONL.
-- **Санкции:** срабатывают только по сглаженной вероятности ML с учётом `minimum-punish-interval-seconds` и режима `alert-only`.
+- **Санкции:** простой запуск консольных команд по номеру флага (`punishment.flags` в `config.yml`, плейсхолдеры `%player%`, `%flag%`, `%probability%`), с `reset-seconds`, `cooldown-seconds` и переключателем `enabled`.
 - **Локализация:** русский и английский (`messages/ru.yml`, `messages/en.yml`).
 
 ## Сборка

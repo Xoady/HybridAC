@@ -10,7 +10,6 @@ import com.hybridac.listener.AttackListener;
 import com.hybridac.listener.MenuListener;
 import com.hybridac.listener.MovementListener;
 import com.hybridac.listener.PlayerConnectionListener;
-import com.hybridac.listener.SanctionEffectListener;
 import com.hybridac.message.MessageService;
 import com.hybridac.ml.MlClient;
 import com.hybridac.ml.MlService;
@@ -92,7 +91,6 @@ public final class ACPlugin extends JavaPlugin {
 
             var pm = getServer().getPluginManager();
             pm.registerEvents(new MovementListener(playerDataService), this);
-            pm.registerEvents(new SanctionEffectListener(sanctionService), this);
             pm.registerEvents(new PlayerConnectionListener(playerDataService, recordingService, alertService, sanctionService, monitorService), this);
             pm.registerEvents(new MenuListener(this, messageService), this);
             pm.registerEvents(attackListener, this);

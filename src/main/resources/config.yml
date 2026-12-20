@@ -33,22 +33,16 @@ storage:
   session-directory: "plugins/HybridAC/sessions"
 
 punishment:
-  alert-only: false
-  minimum-punish-interval-seconds: 30
-  session-window-seconds: 15
-  thresholds:
-    - threshold: 75
-      actions:
-        - type: "REDUCE_DAMAGE"
-          multiplier: 0.45
-          duration-seconds: 15
-        - type: "FREEZE"
-          duration-seconds: 2
-    - threshold: 90
-      actions:
-        - type: "COMMAND"
-          commands:
-            - "kick %player% HybridAC (%progress%%%)"
+  enabled: true
+  reset-seconds: 60
+  cooldown-seconds: 5
+  flags:
+    1:
+      - "kick %player% HybridAC (%probability%%)"
+    2:
+      - "tempban %player% 7d HybridAC (%probability%%)"
+    3:
+      - "ban %player% HybridAC (%probability%%)"
 
 menu:
   title: "&#FFFFFFПодозрительные игроки"
