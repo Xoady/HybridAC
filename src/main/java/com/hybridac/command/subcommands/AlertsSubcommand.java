@@ -1,11 +1,13 @@
 package com.hybridac.command.subcommands;
 
-import com.hybridac.command.CommandContext;
-import com.hybridac.command.HybridACSubcommand;
+import com.hybridac.command.HybridACCommand.CommandContext;
+import com.hybridac.command.HybridACCommand.Subcommand;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
-public final class AlertsSubcommand implements HybridACSubcommand {
+import java.util.Map;
+
+public final class AlertsSubcommand implements Subcommand {
 
     @Override
     public String name() {
@@ -23,9 +25,9 @@ public final class AlertsSubcommand implements HybridACSubcommand {
             context.messageService().send(sender, "commands.common.player-only");
             return true;
         }
-        boolean enabled = context.alertStreamService().toggle(player);
-        int threshold = (int) Math.round(context.config().hybrid().alertThreshold() * 100.0D);
-        java.util.Map<String, String> placeholders = java.util.Map.of("threshold", threshold + "%");
+        boolean enabled = context.alertService().toggle(player);
+        int threshold = (int) Math.round(context.config().detection().alertThreshold() * 100.0D);
+        Map<String, String> placeholders = Map.of("threshold", threshold + "%");
         context.messageService().send(sender, enabled ? "commands.alerts.enabled" : "commands.alerts.disabled", placeholders);
         return true;
     }

@@ -1,12 +1,12 @@
 package com.hybridac.command.subcommands;
 
-import com.hybridac.command.CommandContext;
-import com.hybridac.command.HybridACSubcommand;
+import com.hybridac.command.HybridACCommand.CommandContext;
+import com.hybridac.command.HybridACCommand.Subcommand;
 import com.hybridac.menu.SuspectedMenu;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
-public final class MenuSubcommand implements HybridACSubcommand {
+public final class MenuSubcommand implements Subcommand {
 
     @Override
     public String name() {
@@ -24,7 +24,6 @@ public final class MenuSubcommand implements HybridACSubcommand {
             context.messageService().send(sender, "commands.common.player-only");
             return true;
         }
-
         SuspectedMenu menu = new SuspectedMenu(context.config().menu());
         menu.populate(context.playerDataService(), context.config().menu());
         player.openInventory(menu.getInventory());

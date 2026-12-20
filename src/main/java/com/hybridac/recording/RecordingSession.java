@@ -1,7 +1,7 @@
 package com.hybridac.recording;
 
-import com.hybridac.model.HitSample;
-import com.hybridac.model.RecordingLabel;
+import com.hybridac.model.Models.HitSample;
+import com.hybridac.model.Models.RecordingLabel;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -9,32 +9,37 @@ import java.util.UUID;
 
 public final class RecordingSession {
 
-    private final UUID sessionId;
+    private final UUID sessionId = UUID.randomUUID();
     private final UUID playerUuid;
     private final String playerName;
     private final RecordingLabel label;
     private final String world;
+    private final String serverName;
     private final UUID initiatedByUuid;
     private final String initiatedByName;
-    private final long startedAt;
-    private final List<HitSample> hits = new ArrayList<>();
     private final String comment;
+    private final long startedAt = System.currentTimeMillis();
+    private final List<HitSample> hits = new ArrayList<>();
     private volatile long endedAt;
 
-    public RecordingSession(UUID playerUuid, String playerName, RecordingLabel label, String world, UUID initiatedByUuid, String initiatedByName) {
-        this(playerUuid, playerName, label, world, initiatedByUuid, initiatedByName, "Manual recording");
-    }
-
-    public RecordingSession(UUID playerUuid, String playerName, RecordingLabel label, String world, UUID initiatedByUuid, String initiatedByName, String comment) {
-        this.sessionId = UUID.randomUUID();
+    public RecordingSession(
+            UUID playerUuid,
+            String playerName,
+            RecordingLabel label,
+            String world,
+            String serverName,
+            UUID initiatedByUuid,
+            String initiatedByName,
+            String comment
+    ) {
         this.playerUuid = playerUuid;
         this.playerName = playerName;
         this.label = label;
         this.world = world;
+        this.serverName = serverName != null && !serverName.isBlank() ? serverName : "Minecraft Server";
         this.initiatedByUuid = initiatedByUuid;
         this.initiatedByName = initiatedByName;
         this.comment = comment != null && !comment.isBlank() ? comment : "Manual recording";
-        this.startedAt = System.currentTimeMillis();
     }
 
     public synchronized void append(HitSample hitSample) {
@@ -63,6 +68,10 @@ public final class RecordingSession {
 
     public String world() {
         return world;
+    }
+
+    public String serverName() {
+        return serverName;
     }
 
     public long startedAt() {

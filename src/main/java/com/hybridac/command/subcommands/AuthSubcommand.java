@@ -2,9 +2,12 @@ package com.hybridac.command.subcommands;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.hybridac.command.CommandContext;
-import com.hybridac.command.HybridACSubcommand;
+import com.hybridac.ACPlugin;
+import com.hybridac.command.HybridACCommand.CommandContext;
+import com.hybridac.command.HybridACCommand.Subcommand;
+import com.hybridac.config.PluginConfig;
 import com.hybridac.storage.CredentialsStorage;
+import com.hybridac.storage.CredentialsStorage.CredentialsRecord;
 import com.hybridac.util.TaskUtil;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
@@ -17,12 +20,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
-public final class AuthSubcommand implements HybridACSubcommand {
-
-    private final ObjectMapper mapper = new ObjectMapper();
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(5))
-            .build();
+public final class AuthSubcommand implements Subcommand {
 
     @Override
     public String name() {
@@ -46,87 +44,75 @@ public final class AuthSubcommand implements HybridACSubcommand {
 
         TaskUtil.runAsync(context.plugin(), () -> {
             try {
-                String baseUrl = context.config().ml().baseUrl();
-                if (baseUrl == null || baseUrl.isBlank()) {
-                    baseUrl = "https://hybridac.ru";
-                }
-                while (baseUrl.endsWith("/")) {
-                    baseUrl = baseUrl.substring(0, baseUrl.length() - 1);
-                }
-                if (baseUrl.endsWith("/api/v1/ml")) {
-                    baseUrl = baseUrl.substring(0, baseUrl.length() - "/api/v1/ml".length());
-                } else if (baseUrl.endsWith("/api/v1")) {
-                    baseUrl = baseUrl.substring(0, baseUrl.length() - "/api/v1".length());
-                }
+                ObjectMapper mapper = context.mlClient().objectMapper();
+                HttpClient httpClient = context.mlClient().httpClient();
+                String baseUrl = ACPlugin.extractGatewayBase(context.config().ml().baseUrl());
 
-                int port = Bukkit.getPort();
                 String hostname = Bukkit.getIp();
                 if (hostname == null || hostname.isBlank()) {
                     hostname = "127.0.0.1";
                 }
 
-                Map<String, Object> payload = Map.of(
+                String jsonBody = mapper.writeValueAsString(Map.of(
                         "code", authCode,
-                        "port", port,
+                        "port", Bukkit.getPort(),
                         "hostname", hostname
-                );
+                ));
 
-                String jsonBody = mapper.writeValueAsString(payload);
-                String[] endpoints = new String[]{ "/api/v1/server/auth", "/server/auth", "/auth" };
-                HttpResponse<String> response = null;
+                HttpRequest request = HttpRequest.newBuilder()
+                        .uri(URI.create(baseUrl + "/api/v1/server/auth"))
+                        .timeout(Duration.ofSeconds(10))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
+                        .build();
 
-                for (String ep : endpoints) {
-                    HttpRequest request = HttpRequest.newBuilder()
-                            .uri(URI.create(baseUrl + ep))
-                            .timeout(Duration.ofSeconds(10))
-                            .header("Content-Type", "application/json")
-                            .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
-                            .build();
-                    response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-                    if (response.statusCode() != 404) {
-                        break;
-                    }
-                }
+                HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
 
-                if (response != null && response.statusCode() >= 200 && response.statusCode() < 300) {
+                if (response.statusCode() >= 200 && response.statusCode() < 300) {
                     JsonNode root = mapper.readTree(response.body());
-                    boolean success = root.path("success").asBoolean(false);
-                    if (success) {
+                    if (root.path("success").asBoolean(false)) {
                         String apiKey = root.path("api_key").asText("");
                         String mlBearer = root.path("ml_bearer").asText("");
                         String serverName = root.path("server_name").asText("Minecraft Server");
                         String plan = root.path("plan_name").asText("Free");
-                        String model = root.path("model").asText("standard");
+                        String model = root.path("model").asText(PluginConfig.DEFAULT_MODEL);
+                        String rawEndpoint = root.path("ml_endpoint").asText("");
+                        String mlEndpoint = rawEndpoint.isBlank()
+                                ? baseUrl + "/api/v1/ml"
+                                : ACPlugin.normalizeMlEndpoint(rawEndpoint);
 
                         CredentialsStorage storage = context.plugin().credentialsStorage();
                         if (storage != null) {
-                            storage.save(new CredentialsStorage.CredentialsRecord(
+                            storage.save(new CredentialsRecord(
                                     apiKey,
                                     mlBearer,
                                     serverName,
                                     plan,
                                     model,
+                                    mlEndpoint,
                                     System.currentTimeMillis()
                             ));
                         }
 
                         TaskUtil.runGlobal(context.plugin(), () -> {
-                            context.plugin().reloadRuntime();
-                            context.messageService().sendList(sender, "commands.auth.success-lines", Map.of(
-                                    "server", serverName,
-                                    "plan", plan,
-                                    "model", model
-                            ));
+                            context.plugin().applyPairedCredentials();
+                            TaskUtil.runForSender(context.plugin(), sender, () ->
+                                    context.messageService().sendList(sender, "commands.auth.success-lines", Map.of(
+                                            "server", serverName,
+                                            "plan", plan,
+                                            "model", model
+                                    ))
+                            );
                         });
                         return;
                     }
                 }
 
-                String errorMsg = response != null ? "HTTP " + response.statusCode() : "No response";
-                if (response != null && response.body() != null) {
+                String errorMsg = "HTTP " + response.statusCode();
+                if (response.body() != null && !response.body().isBlank()) {
                     try {
                         JsonNode errNode = mapper.readTree(response.body());
-                        if (errNode.has("message")) {
+                        if (errNode.hasNonNull("message")) {
                             errorMsg = errNode.get("message").asText();
                         }
                     } catch (Exception ignored) {
@@ -134,14 +120,14 @@ public final class AuthSubcommand implements HybridACSubcommand {
                 }
 
                 String finalErr = errorMsg;
-                TaskUtil.runGlobal(context.plugin(), () -> {
-                    context.messageService().send(sender, "commands.auth.failed", Map.of("error", finalErr));
-                });
-
-            } catch (Exception e) {
-                TaskUtil.runGlobal(context.plugin(), () -> {
-                    context.messageService().send(sender, "commands.auth.connection-error", Map.of("error", e.getMessage() != null ? e.getMessage() : e.toString()));
-                });
+                TaskUtil.runForSender(context.plugin(), sender, () ->
+                        context.messageService().send(sender, "commands.auth.failed", Map.of("error", finalErr))
+                );
+            } catch (Exception exception) {
+                String message = exception.getMessage() != null ? exception.getMessage() : exception.getClass().getSimpleName();
+                TaskUtil.runForSender(context.plugin(), sender, () ->
+                        context.messageService().send(sender, "commands.auth.connection-error", Map.of("error", message))
+                );
             }
         });
 
@@ -150,9 +136,6 @@ public final class AuthSubcommand implements HybridACSubcommand {
 
     @Override
     public List<String> tabComplete(CommandSender sender, String[] args, CommandContext context) {
-        if (args.length == 2) {
-            return List.of("<auth_code>");
-        }
-        return List.of();
+        return args.length == 2 ? List.of("<auth_code>") : List.of();
     }
 }

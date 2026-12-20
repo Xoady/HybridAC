@@ -34,8 +34,8 @@ jobs:
       - name: Make Gradlew Executable
         run: chmod +x gradlew
 
-      - name: Build Plugin Jar
-        run: ./gradlew pluginJar
+      - name: Test & Build Plugin Jar
+        run: ./gradlew test pluginJar --console=plain
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
@@ -52,15 +52,15 @@ jobs:
           prerelease: false
           make_latest: true
           body: |
-            ## HybridAC v1.0.0 (Production Build)
+            ## HybridAC v1.0.0
 
-            Готовый скомпилированный плагин HybridAC для серверов Minecraft (Paper / Purpur / Spigot 1.16.5–1.21.x).
+            Готовый скомпилированный плагин HybridAC для серверов Minecraft (Paper / Purpur / Folia 1.16.5–1.21.x).
 
             ### Как установить:
             1. Скачайте файл **`hybridac-plugin-1.0.0.jar`** ниже в блоке **Assets**.
             2. Поместите его в папку `plugins/` вашего сервера.
-            3. Убедитесь, что установлен [ProtocolLib](https://www.spigotmc.org/resources/protocollib.1997/).
-            4. Запустите сервер, выполните `/hac auth <код-из-кабинета>` для привязки к сайту.
+            3. Запустите сервер и выполните `/hac auth <код-из-кабинета>` для привязки к сайту.
+            4. ProtocolLib больше не требуется.
           files: build/libs/*.jar
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,7 +1,9 @@
 package com.hybridac.util;
 
 import org.bukkit.Bukkit;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 public final class TaskUtil {
@@ -18,7 +20,8 @@ public final class TaskUtil {
         IS_FOLIA = folia;
     }
 
-    private TaskUtil() {}
+    private TaskUtil() {
+    }
 
     public static boolean isFolia() {
         return IS_FOLIA;
@@ -48,30 +51,38 @@ public final class TaskUtil {
         }
     }
 
-    public static void runDelayed(Plugin plugin, Runnable runnable, long delayTicks) {
-        if (IS_FOLIA) {
-            Bukkit.getGlobalRegionScheduler().runDelayed(plugin, task -> runnable.run(), Math.max(1L, delayTicks));
-        } else {
-            Bukkit.getScheduler().runTaskLater(plugin, runnable, delayTicks);
-        }
-    }
-
     public static void runEntityDelayed(Plugin plugin, Entity entity, Runnable runnable, long delayTicks) {
         if (IS_FOLIA && entity != null) {
             entity.getScheduler().runDelayed(plugin, task -> runnable.run(), null, Math.max(1L, delayTicks));
         } else {
-            Bukkit.getScheduler().runTaskLater(plugin, runnable, delayTicks);
+            Bukkit.getScheduler().runTaskLater(plugin, runnable, Math.max(1L, delayTicks));
+        }
+    }
+
+    public static void runForSender(Plugin plugin, CommandSender sender, Runnable runnable) {
+        if (sender instanceof Player player) {
+            runEntity(plugin, player, () -> {
+                if (player.isOnline()) {
+                    runnable.run();
+                }
+            });
+        } else {
+            runGlobal(plugin, runnable);
         }
     }
 
     public static CancellableTask runTimer(Plugin plugin, Runnable runnable, long initialDelayTicks, long periodTicks) {
         if (IS_FOLIA) {
-            var task = Bukkit.getGlobalRegionScheduler().runAtFixedRate(plugin, t -> runnable.run(), Math.max(1L, initialDelayTicks), Math.max(1L, periodTicks));
-            return task::cancel;
-        } else {
-            var task = Bukkit.getScheduler().runTaskTimer(plugin, runnable, initialDelayTicks, periodTicks);
+            var task = Bukkit.getGlobalRegionScheduler().runAtFixedRate(
+                    plugin,
+                    t -> runnable.run(),
+                    Math.max(1L, initialDelayTicks),
+                    Math.max(1L, periodTicks)
+            );
             return task::cancel;
         }
+        var task = Bukkit.getScheduler().runTaskTimer(plugin, runnable, Math.max(1L, initialDelayTicks), Math.max(1L, periodTicks));
+        return task::cancel;
     }
 
     @FunctionalInterface

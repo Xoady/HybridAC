@@ -1,10 +1,10 @@
 package com.hybridac.command.subcommands;
 
-import com.hybridac.command.CommandContext;
-import com.hybridac.command.HybridACSubcommand;
+import com.hybridac.command.HybridACCommand.CommandContext;
+import com.hybridac.command.HybridACCommand.Subcommand;
 import org.bukkit.command.CommandSender;
 
-public final class ReloadSubcommand implements HybridACSubcommand {
+public final class ReloadSubcommand implements Subcommand {
 
     @Override
     public String name() {

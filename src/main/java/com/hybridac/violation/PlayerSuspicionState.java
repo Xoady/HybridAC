@@ -1,10 +1,9 @@
 package com.hybridac.violation;
 
-import com.hybridac.buffer.DecayingBuffer;
-import com.hybridac.buffer.SignalSample;
-import com.hybridac.model.MlInferenceVerdict;
-import com.hybridac.model.SuspicionSnapshot;
+import com.hybridac.model.Models.MlVerdict;
+import com.hybridac.model.Models.SuspicionSnapshot;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -14,79 +13,59 @@ import java.util.List;
 public final class PlayerSuspicionState {
 
     private static final long SIGNAL_RETENTION_MILLIS = 30_000L;
-    private static final long ML_FADE_MILLIS = 4_000L;
+    private static final long ML_FADE_MILLIS = 8_000L;
+    private static final double FLAG_THRESHOLD = 0.60D;
+    private static final int MAX_HISTORY_SIZE = 6;
 
-    private final DecayingBuffer codeBuffer;
-    private final DecayingBuffer hybridBuffer;
-    private final Deque<SignalSample> recentSignals = new ArrayDeque<>();
+    private final Deque<Instant> recentFlagTimestamps = new ArrayDeque<>();
     private final Deque<Double> mlHistory = new ArrayDeque<>();
 
     private double lastMlProbability;
     private String lastModelVersion = "unavailable";
     private double smoothedConfidence;
-    private long lastPunishMillis;
+    private long lastActionMillis;
     private Instant lastMlVerdictAt = Instant.EPOCH;
-    private boolean recordConfidenceHistoryPending;
+    private boolean pendingSmoothingUpdate;
 
-    public PlayerSuspicionState(double decayPerSecond, double codeMax, double botMax, double hybridDecayPerSecond) {
-        this.codeBuffer = new DecayingBuffer(decayPerSecond, codeMax);
-        this.hybridBuffer = new DecayingBuffer(hybridDecayPerSecond, 1.0D);
-    }
-
-    public synchronized void recordCodeSignal(String signalId, double score) {
-        codeBuffer.add(score);
-        recentSignals.addLast(new SignalSample(signalId, score, Instant.now()));
-        trimSignals();
-    }
-
-    public synchronized void recordMlVerdict(MlInferenceVerdict verdict) {
+    public synchronized void recordMlVerdict(MlVerdict verdict) {
         this.lastMlProbability = verdict.probabilityCheat();
         this.lastModelVersion = verdict.modelVersion();
         this.lastMlVerdictAt = verdict.inferredAt();
-        this.recordConfidenceHistoryPending = true;
-        if (verdict.probabilityCheat() >= 0.60D) {
-            recentSignals.addLast(new SignalSample("ml_window", verdict.probabilityCheat(), verdict.inferredAt()));
-            trimSignals();
+        this.pendingSmoothingUpdate = true;
+        if (verdict.probabilityCheat() >= FLAG_THRESHOLD) {
+            recentFlagTimestamps.addLast(verdict.inferredAt());
+            trimFlags();
         }
-    }
-
-    public synchronized double codeNormalized() {
-        return codeBuffer.normalized();
-    }
-
-    public synchronized double botNormalized() {
-        return 0.0D;
     }
 
     public synchronized double lastMlProbability() {
         if (lastMlProbability <= 0.0D || lastMlVerdictAt.equals(Instant.EPOCH)) {
             return 0.0D;
         }
-        long ageMillis = Math.max(0L, java.time.Duration.between(lastMlVerdictAt, Instant.now()).toMillis());
+        long ageMillis = Math.max(0L, Duration.between(lastMlVerdictAt, Instant.now()).toMillis());
         if (ageMillis >= ML_FADE_MILLIS) {
             return 0.0D;
         }
-        double freshness = 1.0D - (ageMillis / (double) ML_FADE_MILLIS);
-        return lastMlProbability * freshness;
+        return lastMlProbability * (1.0D - (ageMillis / (double) ML_FADE_MILLIS));
+    }
+
+    public synchronized double displayProbability() {
+        return Math.max(smoothedConfidence, lastMlProbability());
     }
 
     public synchronized String lastModelVersion() {
         return lastModelVersion;
     }
 
-    public synchronized double lastMlProbabilityRaw() {
-        return lastMlProbability;
-    }
-
     public synchronized double updateSmoothedConfidence(double candidate, double smoothingFactor) {
-        smoothedConfidence = (smoothedConfidence * (1.0D - smoothingFactor)) + (candidate * smoothingFactor);
-        hybridBuffer.add(candidate);
-        if (recordConfidenceHistoryPending) {
+        if (pendingSmoothingUpdate) {
+            double alpha = Math.max(0.0D, Math.min(1.0D, smoothingFactor));
+            smoothedConfidence = (smoothedConfidence * (1.0D - alpha)) + (candidate * alpha);
             mlHistory.addLast(Math.max(candidate, smoothedConfidence));
-            if (mlHistory.size() > 6) {
+            if (mlHistory.size() > MAX_HISTORY_SIZE) {
                 mlHistory.removeFirst();
             }
-            recordConfidenceHistoryPending = false;
+            pendingSmoothingUpdate = false;
         }
         return smoothedConfidence;
     }
@@ -96,70 +75,43 @@ public final class PlayerSuspicionState {
     }
 
     public synchronized int evidenceCount() {
-        trimSignals();
-        return recentSignals.size();
+        trimFlags();
+        return recentFlagTimestamps.size();
     }
 
-    public synchronized boolean hasFreshEvidence(long maxAgeMillis) {
-        trimSignals();
-        Instant threshold = Instant.now().minusMillis(maxAgeMillis);
-        return recentSignals.stream().anyMatch(sample -> !sample.timestamp().isBefore(threshold));
+    public synchronized SuspicionSnapshot snapshot() {
+        double active = lastMlProbability();
+        List<String> reasons = active >= FLAG_THRESHOLD ? List.of("ml") : List.of();
+        return new SuspicionSnapshot(active, smoothedConfidence, evidenceCount(), reasons);
     }
 
-    public synchronized boolean hasFreshMlVerdict(long maxAgeMillis) {
-        return !lastMlVerdictAt.equals(Instant.EPOCH)
-                && !lastMlVerdictAt.isBefore(Instant.now().minusMillis(maxAgeMillis));
+    public synchronized long lastActionMillis() {
+        return lastActionMillis;
     }
 
-    public synchronized List<String> recentReasons() {
-        trimSignals();
-        return recentSignals.stream()
-                .map(SignalSample::signalId)
-                .distinct()
-                .toList();
-    }
-
-    public synchronized SuspicionSnapshot snapshot(double rawHybrid) {
-        return new SuspicionSnapshot(
-                codeNormalized(),
-                lastMlProbability,
-                0.0D,
-                rawHybrid,
-                smoothedConfidence,
-                evidenceCount(),
-                new ArrayList<>(recentReasons())
-        );
-    }
-
-    public synchronized long lastPunishMillis() {
-        return lastPunishMillis;
-    }
-
-    public synchronized void markPunished() {
-        this.lastPunishMillis = System.currentTimeMillis();
+    public synchronized void markAction(long now) {
+        this.lastActionMillis = now;
     }
 
     public synchronized void reset() {
-        codeBuffer.reset();
-        hybridBuffer.reset();
-        recentSignals.clear();
+        recentFlagTimestamps.clear();
         mlHistory.clear();
         lastMlProbability = 0.0D;
         lastModelVersion = "unavailable";
         smoothedConfidence = 0.0D;
-        lastPunishMillis = 0L;
+        lastActionMillis = 0L;
         lastMlVerdictAt = Instant.EPOCH;
-        recordConfidenceHistoryPending = false;
+        pendingSmoothingUpdate = false;
     }
 
-    public synchronized List<Double> getMlHistory() {
+    public synchronized List<Double> mlHistory() {
         return new ArrayList<>(mlHistory);
     }
 
-    private void trimSignals() {
+    private void trimFlags() {
         Instant threshold = Instant.now().minusMillis(SIGNAL_RETENTION_MILLIS);
-        while (!recentSignals.isEmpty() && recentSignals.peekFirst().timestamp().isBefore(threshold)) {
-            recentSignals.removeFirst();
+        while (!recentFlagTimestamps.isEmpty() && recentFlagTimestamps.peekFirst().isBefore(threshold)) {
+            recentFlagTimestamps.removeFirst();
         }
     }
 }

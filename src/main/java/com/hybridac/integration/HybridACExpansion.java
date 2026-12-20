@@ -1,6 +1,7 @@
 package com.hybridac.integration;
 
-import com.hybridac.config.HybridConfig;
+import com.hybridac.config.PluginConfig;
+import com.hybridac.message.MessageService;
 import com.hybridac.player.PlayerData;
 import com.hybridac.player.PlayerDataService;
 import me.clip.placeholderapi.expansion.PlaceholderExpansion;
@@ -9,15 +10,18 @@ import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.List;
+import java.util.function.Supplier;
 
 public final class HybridACExpansion extends PlaceholderExpansion {
 
     private final PlayerDataService playerDataService;
-    private final HybridConfig config;
+    private final MessageService messageService;
+    private final Supplier<PluginConfig> configSupplier;
 
-    public HybridACExpansion(PlayerDataService playerDataService, HybridConfig config) {
+    public HybridACExpansion(PlayerDataService playerDataService, MessageService messageService, Supplier<PluginConfig> configSupplier) {
         this.playerDataService = playerDataService;
-        this.config = config;
+        this.messageService = messageService;
+        this.configSupplier = configSupplier;
     }
 
     @Override
@@ -46,40 +50,32 @@ public final class HybridACExpansion extends PlaceholderExpansion {
             return "";
         }
         Player player = offlinePlayer.getPlayer();
-        if (player == null) {
+        if (player == null || !params.equalsIgnoreCase("alerts")) {
+            return null;
+        }
+        PlayerData data = playerDataService.get(player.getUniqueId());
+        if (data == null) {
+            return "";
+        }
+        List<Double> history = data.suspicionState().mlHistory();
+        if (history.isEmpty()) {
             return "";
         }
 
-        if (params.equalsIgnoreCase("alerts")) {
-            PlayerData data = playerDataService.get(player.getUniqueId());
-            if (data == null) {
-                return "";
-            }
-            List<Double> history = data.suspicionState().getMlHistory();
-            if (history.isEmpty()) {
-                return "";
-            }
+        PluginConfig.Alerts alerts = configSupplier.get().alerts();
+        String lowColor = messageService.format("monitor.color-low");
+        String medColor = messageService.format("monitor.color-medium");
+        String highColor = messageService.format("monitor.color-high");
+        StringBuilder builder = new StringBuilder();
 
-            StringBuilder sb = new StringBuilder();
-            int yellow = config.alerts().yellowThreshold();
-            int red = config.alerts().redThreshold();
-
-            for (int i = 0; i < history.size(); i++) {
-                double val = history.get(i);
-                int pct = (int) Math.round(val * 100.0D);
-                String color = "§a";
-                if (pct >= red) {
-                    color = "§c";
-                } else if (pct >= yellow) {
-                    color = "§e";
-                }
-                if (i > 0) {
-                    sb.append(" ");
-                }
-                sb.append(color).append(pct).append("%");
+        for (int i = 0; i < history.size(); i++) {
+            int pct = (int) Math.round(history.get(i) * 100.0D);
+            String color = pct >= alerts.redThreshold() ? highColor : (pct >= alerts.yellowThreshold() ? medColor : lowColor);
+            if (i > 0) {
+                builder.append(' ');
             }
-            return sb.toString();
+            builder.append(color).append(pct).append('%');
         }
-        return null;
+        return builder.toString();
     }
 }

@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public final class MessageService {
@@ -21,67 +22,42 @@ public final class MessageService {
     private final JavaPlugin plugin;
     private final File messagesDir;
     private volatile FileConfiguration configuration;
-    private String currentLanguage = "ru";
+    private volatile String currentLanguage = "ru";
 
     public MessageService(JavaPlugin plugin) {
         this.plugin = plugin;
         this.messagesDir = new File(plugin.getDataFolder(), "messages");
     }
 
-    public void load() {
-        load(currentLanguage);
-    }
-
-    public void load(String language) {
+    public synchronized void load(String language) {
         if (language != null && !language.isBlank()) {
-            this.currentLanguage = language.toLowerCase().trim();
+            this.currentLanguage = language.toLowerCase(Locale.ROOT).trim();
         }
-
         if (!messagesDir.exists()) {
             messagesDir.mkdirs();
         }
-
-        saveDefaultLanguageFile("ru.yml");
-        saveDefaultLanguageFile("en.yml");
+        saveDefault("ru.yml");
+        saveDefault("en.yml");
 
         File langFile = new File(messagesDir, currentLanguage + ".yml");
         if (!langFile.exists()) {
-
             langFile = new File(messagesDir, "ru.yml");
-            if (!langFile.exists()) {
-                langFile = new File(messagesDir, "en.yml");
-            }
         }
-
+        if (!langFile.exists()) {
+            langFile = new File(messagesDir, "en.yml");
+        }
         if (langFile.exists()) {
             this.configuration = YamlConfiguration.loadConfiguration(langFile);
-        } else {
-
-            InputStream stream = plugin.getResource("messages/ru.yml");
-            if (stream != null) {
-                this.configuration = YamlConfiguration.loadConfiguration(new InputStreamReader(stream, StandardCharsets.UTF_8));
-            } else {
-                this.configuration = new YamlConfiguration();
-            }
+            return;
         }
+        InputStream stream = plugin.getResource("messages/ru.yml");
+        this.configuration = stream != null
+                ? YamlConfiguration.loadConfiguration(new InputStreamReader(stream, StandardCharsets.UTF_8))
+                : new YamlConfiguration();
     }
 
-    private void saveDefaultLanguageFile(String fileName) {
-        File targetFile = new File(messagesDir, fileName);
-        if (!targetFile.exists()) {
-            try {
-                plugin.saveResource("messages/" + fileName, false);
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    public void reload() {
-        load(currentLanguage);
-    }
-
-    public void reload(String language) {
-        load(language);
+    public String raw(String path) {
+        return current().getString(path, path);
     }
 
     public String format(String path) {
@@ -89,12 +65,7 @@ public final class MessageService {
     }
 
     public String format(String path, Map<String, String> placeholders) {
-        String template = current().getString(path, path);
-        return ColorUtil.colorize(template, placeholders);
-    }
-
-    public List<String> formatList(String path) {
-        return formatList(path, Map.of());
+        return ColorUtil.colorize(raw(path), placeholders);
     }
 
     public List<String> formatList(String path, Map<String, String> placeholders) {
@@ -116,14 +87,25 @@ public final class MessageService {
     }
 
     public void sendActionBar(Player player, String path, Map<String, String> placeholders) {
-        String formatted = format(path, placeholders);
-        player.spigot().sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacyText(formatted));
+        player.spigot().sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacyText(format(path, placeholders)));
+    }
+
+    private void saveDefault(String fileName) {
+        File target = new File(messagesDir, fileName);
+        if (!target.exists()) {
+            try {
+                plugin.saveResource("messages/" + fileName, false);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private FileConfiguration current() {
-        if (configuration == null) {
-            load();
+        FileConfiguration cfg = this.configuration;
+        if (cfg == null) {
+            load(currentLanguage);
+            cfg = this.configuration;
         }
-        return configuration;
+        return cfg;
     }
 }

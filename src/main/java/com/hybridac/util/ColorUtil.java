@@ -18,7 +18,6 @@ public final class ColorUtil {
         if (input == null || input.isEmpty()) {
             return "";
         }
-
         String resolved = replaceHex(input, MINI_HEX);
         resolved = replaceHex(resolved, AMPERSAND_HEX);
         resolved = MINI_CLOSE_HEX.matcher(resolved).replaceAll(Matcher.quoteReplacement("§r"));
@@ -27,6 +26,9 @@ public final class ColorUtil {
     }
 
     public static String colorize(String input, Map<String, String> placeholders) {
+        if (input == null || input.isEmpty()) {
+            return "";
+        }
         String resolved = input;
         for (Map.Entry<String, String> entry : placeholders.entrySet()) {
             resolved = resolved.replace("%" + entry.getKey() + "%", entry.getValue());
@@ -38,17 +40,15 @@ public final class ColorUtil {
         Matcher matcher = pattern.matcher(input);
         StringBuffer output = new StringBuffer();
         while (matcher.find()) {
-            String replacement = toLegacyHex(matcher.group(1));
-            matcher.appendReplacement(output, Matcher.quoteReplacement(replacement));
+            matcher.appendReplacement(output, Matcher.quoteReplacement(toLegacyHex(matcher.group(1))));
         }
         matcher.appendTail(output);
         return output.toString();
     }
 
     private static String toLegacyHex(String hex) {
-        String normalized = hex.toUpperCase();
         StringBuilder builder = new StringBuilder("§x");
-        for (char character : normalized.toCharArray()) {
+        for (char character : hex.toUpperCase().toCharArray()) {
             builder.append('§').append(character);
         }
         return builder.toString();
@@ -56,9 +56,9 @@ public final class ColorUtil {
 
     private static String translateAmpersandCodes(String input) {
         char[] characters = input.toCharArray();
-        for (int index = 0; index < characters.length - 1; index++) {
-            if (characters[index] == '&' && LEGACY_CODES.indexOf(characters[index + 1]) >= 0) {
-                characters[index] = '§';
+        for (int i = 0; i < characters.length - 1; i++) {
+            if (characters[i] == '&' && LEGACY_CODES.indexOf(characters[i + 1]) >= 0) {
+                characters[i] = '§';
             }
         }
         return new String(characters);

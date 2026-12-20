@@ -4,12 +4,10 @@ main: com.hybridac.ACPlugin
 api-version: "1.16"
 folia-supported: true
 softdepend:
-  - ProtocolLib
   - PlaceholderAPI
 commands:
   hybridac:
     usage: /hybridac help
-    permission: hybridac.admin
     aliases: [hac]
 permissions:
   hybridac.admin:
@@ -18,9 +16,11 @@ permissions:
     default: op
   hybridac.alerts:
     default: op
-  hybridac.suspicious:
+  hybridac.monitor:
     default: op
-  hybridac.suspicious.alerts:
+  hybridac.datacollector:
+    default: op
+  hybridac.suspicious:
     default: op
   hybridac.suspicious.list:
     default: op

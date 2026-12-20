@@ -1,10 +1,12 @@
 package com.hybridac.command.subcommands;
 
-import com.hybridac.command.CommandContext;
-import com.hybridac.command.HybridACSubcommand;
+import com.hybridac.command.HybridACCommand.CommandContext;
+import com.hybridac.command.HybridACCommand.Subcommand;
 import org.bukkit.command.CommandSender;
 
-public final class HelpSubcommand implements HybridACSubcommand {
+import java.util.Map;
+
+public final class HelpSubcommand implements Subcommand {
 
     @Override
     public String name() {
@@ -18,7 +20,7 @@ public final class HelpSubcommand implements HybridACSubcommand {
 
     @Override
     public boolean execute(CommandSender sender, String[] args, CommandContext context) {
-        context.messageService().sendList(sender, "commands.help.lines", java.util.Map.of());
+        context.messageService().sendList(sender, "commands.help.lines", Map.of());
         return true;
     }
 }

@@ -1,6 +1,6 @@
 package com.hybridac.menu;
 
-import com.hybridac.config.MenuSettings;
+import com.hybridac.config.PluginConfig;
 import com.hybridac.player.PlayerData;
 import com.hybridac.player.PlayerDataService;
 import com.hybridac.util.ColorUtil;
@@ -13,14 +13,21 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.SkullMeta;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 public final class SuspectedMenu implements InventoryHolder {
 
     private final Inventory inventory;
     private final Map<Integer, UUID> slotToPlayerUuid = new HashMap<>();
 
-    public SuspectedMenu(MenuSettings settings) {
+    public SuspectedMenu(PluginConfig.Menu settings) {
         this.inventory = Bukkit.createInventory(this, settings.size(), ColorUtil.colorize(settings.title()));
     }
 
@@ -29,11 +36,11 @@ public final class SuspectedMenu implements InventoryHolder {
         return inventory;
     }
 
-    public UUID getPlayerUuid(int slot) {
+    public UUID playerUuid(int slot) {
         return slotToPlayerUuid.get(slot);
     }
 
-    public void populate(PlayerDataService playerDataService, MenuSettings settings) {
+    public void populate(PlayerDataService playerDataService, PluginConfig.Menu settings) {
         inventory.clear();
         slotToPlayerUuid.clear();
 
@@ -55,47 +62,31 @@ public final class SuspectedMenu implements InventoryHolder {
             }
         }
 
-        List<Player> suspects = new ArrayList<>();
+        List<Suspect> suspects = new ArrayList<>();
         for (Player player : Bukkit.getOnlinePlayers()) {
             PlayerData data = playerDataService.get(player.getUniqueId());
             if (data == null) {
                 continue;
             }
-            double prob = Math.max(data.suspicionState().smoothedConfidence(), data.suspicionState().lastMlProbabilityRaw());
-            if (prob >= settings.minProbability()) {
-                suspects.add(player);
+            double probability = data.suspicionState().displayProbability();
+            if (probability >= settings.minProbability()) {
+                suspects.add(new Suspect(player, probability));
             }
         }
-
-        suspects.sort((p1, p2) -> {
-            PlayerData d1 = playerDataService.get(p1.getUniqueId());
-            PlayerData d2 = playerDataService.get(p2.getUniqueId());
-            double prob1 = d1 != null ? Math.max(d1.suspicionState().smoothedConfidence(), d1.suspicionState().lastMlProbabilityRaw()) : 0.0D;
-            double prob2 = d2 != null ? Math.max(d2.suspicionState().smoothedConfidence(), d2.suspicionState().lastMlProbabilityRaw()) : 0.0D;
-            return Double.compare(prob2, prob1);
-        });
+        suspects.sort(Comparator.comparingDouble(Suspect::probability).reversed());
 
         int suspectIndex = 0;
-        for (int slot = 0; slot < inventory.getSize(); slot++) {
+        for (int slot = 0; slot < inventory.getSize() && suspectIndex < suspects.size(); slot++) {
             if (borderSlots.contains(slot)) {
                 continue;
             }
-            if (suspectIndex >= suspects.size()) {
-                break;
-            }
-            Player targetPlayer = suspects.get(suspectIndex++);
-            PlayerData data = playerDataService.get(targetPlayer.getUniqueId());
-            if (data == null) {
-                continue;
-            }
-
-            ItemStack head = createPlayerHead(targetPlayer, data, settings);
-            inventory.setItem(slot, head);
-            slotToPlayerUuid.put(slot, targetPlayer.getUniqueId());
+            Suspect suspect = suspects.get(suspectIndex++);
+            inventory.setItem(slot, createHead(suspect, settings));
+            slotToPlayerUuid.put(slot, suspect.player().getUniqueId());
         }
     }
 
-    private ItemStack createPlayerHead(Player targetPlayer, PlayerData data, MenuSettings settings) {
+    private ItemStack createHead(Suspect suspect, PluginConfig.Menu settings) {
         Material mat = Material.matchMaterial(settings.headMaterial());
         if (mat == null) {
             mat = Material.PLAYER_HEAD;
@@ -104,20 +95,15 @@ public final class SuspectedMenu implements InventoryHolder {
         ItemMeta meta = item.getItemMeta();
         if (meta != null) {
             if (meta instanceof SkullMeta skullMeta) {
-                skullMeta.setOwningPlayer(targetPlayer);
+                applyProfile(skullMeta, suspect.player());
             }
-
-            double prob = data.suspicionState().smoothedConfidence();
-            int pct = (int) Math.round(prob * 100.0D);
-
+            int pct = (int) Math.round(suspect.probability() * 100.0D);
             Map<String, String> placeholders = Map.of(
-                    "player", targetPlayer.getName(),
+                    "player", suspect.player().getName(),
                     "probability", String.valueOf(pct),
                     "confidence", String.valueOf(pct)
             );
-
             meta.setDisplayName(ColorUtil.colorize(settings.headName(), placeholders));
-
             List<String> coloredLore = new ArrayList<>();
             for (String line : settings.headLore()) {
                 coloredLore.add(ColorUtil.colorize(line, placeholders));
@@ -126,5 +112,16 @@ public final class SuspectedMenu implements InventoryHolder {
             item.setItemMeta(meta);
         }
         return item;
+    }
+
+    private void applyProfile(SkullMeta skullMeta, Player player) {
+        try {
+            skullMeta.setPlayerProfile(player.getPlayerProfile());
+        } catch (NoSuchMethodError ignored) {
+            skullMeta.setOwningPlayer(player);
+        }
+    }
+
+    private record Suspect(Player player, double probability) {
     }
 }

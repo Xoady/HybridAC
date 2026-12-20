@@ -1,28 +1,27 @@
 package com.hybridac.player;
 
-import com.hybridac.model.HitSample;
-import com.hybridac.player.session.CombatSession;
+import com.hybridac.model.Models.HitSample;
 import com.hybridac.violation.PlayerSuspicionState;
 
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 public final class PlayerData {
 
+    private static final long PENDING_IDLE_EXPIRY_MILLIS = 60_000L;
+
     private final UUID playerUuid;
-    private final CombatSession combatSession;
+    private final CombatSession combatSession = new CombatSession();
     private final PlayerSuspicionState suspicionState;
-    private final Map<String, Double> lastSignals = new ConcurrentHashMap<>();
-    private final List<HitSample> accumulatedHits = new CopyOnWriteArrayList<>();
-    private volatile boolean collecting = false;
+    private final List<HitSample> pendingHits = new ArrayList<>();
+    private long lastHitQueuedAt;
+    private boolean flushScheduled;
+    private long flushGeneration;
 
     public PlayerData(UUID playerUuid, PlayerSuspicionState suspicionState) {
         this.playerUuid = playerUuid;
         this.suspicionState = suspicionState;
-        this.combatSession = new CombatSession();
     }
 
     public UUID playerUuid() {
@@ -37,19 +36,54 @@ public final class PlayerData {
         return suspicionState;
     }
 
-    public Map<String, Double> lastSignals() {
-        return lastSignals;
+    public synchronized long enqueueHit(HitSample sample, int maxWindowSize) {
+        long now = sample.timestamp();
+        if (!pendingHits.isEmpty() && now - lastHitQueuedAt > PENDING_IDLE_EXPIRY_MILLIS) {
+            pendingHits.clear();
+        }
+        lastHitQueuedAt = now;
+        pendingHits.add(sample);
+
+        if (pendingHits.size() >= Math.max(1, maxWindowSize)) {
+            flushGeneration++;
+            flushScheduled = false;
+            return -flushGeneration;
+        }
+        if (!flushScheduled) {
+            flushScheduled = true;
+            flushGeneration++;
+            return flushGeneration;
+        }
+        return 0L;
     }
 
-    public List<HitSample> accumulatedHits() {
-        return accumulatedHits;
+    public synchronized List<HitSample> drainIfReady(long expectedGeneration, int minHits, boolean force) {
+        if (!force && expectedGeneration != flushGeneration) {
+            return List.of();
+        }
+        long now = System.currentTimeMillis();
+        if (!pendingHits.isEmpty() && now - lastHitQueuedAt > PENDING_IDLE_EXPIRY_MILLIS) {
+            pendingHits.clear();
+            flushScheduled = false;
+            return List.of();
+        }
+        if (!force && pendingHits.size() < minHits) {
+            flushScheduled = false;
+            return List.of();
+        }
+        flushScheduled = false;
+        if (pendingHits.isEmpty()) {
+            return List.of();
+        }
+        List<HitSample> batch = new ArrayList<>(pendingHits);
+        pendingHits.clear();
+        return batch;
     }
 
-    public boolean collecting() {
-        return collecting;
-    }
-
-    public void collecting(boolean collecting) {
-        this.collecting = collecting;
+    public synchronized void clearPendingHits() {
+        flushGeneration++;
+        flushScheduled = false;
+        pendingHits.clear();
+        lastHitQueuedAt = 0L;
     }
 }

@@ -2,31 +2,35 @@ package com.hybridac.recording;
 
 import com.hybridac.message.MessageService;
 import com.hybridac.ml.MlService;
-import com.hybridac.model.HitSample;
-import com.hybridac.model.RecordingLabel;
-import com.hybridac.recording.export.DatasetExportService;
-import com.hybridac.recording.export.ExportedRecording;
+import com.hybridac.model.Models.HitSample;
+import com.hybridac.model.Models.RecordingLabel;
+import com.hybridac.recording.JsonlDatasetWriter.ExportedRecording;
 import com.hybridac.stats.StatsService;
-import com.hybridac.storage.StorageService;
+import com.hybridac.storage.SQLiteStorageService;
+import com.hybridac.util.TaskUtil;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.Plugin;
 
-import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 public final class RecordingService {
 
     private final Map<UUID, RecordingSession> sessions = new ConcurrentHashMap<>();
     private final Set<UUID> detectionExemptPlayers = ConcurrentHashMap.newKeySet();
-    private final DatasetExportService datasetExportService;
-    private final StorageService storageService;
+    private final Plugin plugin;
+    private final JsonlDatasetWriter datasetWriter;
+    private final SQLiteStorageService storageService;
     private final StatsService statsService;
     private final MlService mlService;
     private final ExecutorService ioExecutor;
@@ -34,25 +38,23 @@ public final class RecordingService {
     private final MessageService messageService;
 
     public RecordingService(
-            DatasetExportService datasetExportService,
-            StorageService storageService,
+            Plugin plugin,
+            JsonlDatasetWriter datasetWriter,
+            SQLiteStorageService storageService,
             StatsService statsService,
             MlService mlService,
             ExecutorService ioExecutor,
             Logger logger,
             MessageService messageService
     ) {
-        this.datasetExportService = datasetExportService;
+        this.plugin = plugin;
+        this.datasetWriter = datasetWriter;
         this.storageService = storageService;
         this.statsService = statsService;
         this.mlService = mlService;
         this.ioExecutor = ioExecutor;
         this.logger = logger;
         this.messageService = messageService;
-    }
-
-    public boolean start(Player player, RecordingLabel label, CommandSender initiatedBy) {
-        return start(player, label, initiatedBy, "Manual recording");
     }
 
     public boolean start(Player player, RecordingLabel label, CommandSender initiatedBy, String comment) {
@@ -62,6 +64,7 @@ public final class RecordingService {
                 player.getName(),
                 label,
                 player.getWorld().getName(),
+                Bukkit.getServer().getName(),
                 initiatedByUuid,
                 initiatedBy.getName(),
                 comment
@@ -96,47 +99,65 @@ public final class RecordingService {
             return Optional.empty();
         }
         session.close();
-        ioExecutor.submit(() -> persist(session));
+        if (!ioExecutor.isShutdown()) {
+            ioExecutor.submit(() -> persist(session, true));
+        } else {
+            persist(session, false);
+        }
         return Optional.of(session);
     }
 
     public void shutdown() {
-        sessions.values().forEach(RecordingSession::close);
+        List<RecordingSession> active = new ArrayList<>(sessions.values());
         sessions.clear();
         detectionExemptPlayers.clear();
+        for (RecordingSession session : active) {
+            session.close();
+            if (session.hitCount() > 0) {
+                persist(session, false);
+            }
+        }
     }
 
-    private void persist(RecordingSession session) {
+    private void persist(RecordingSession session, boolean upload) {
         try {
-            ExportedRecording exportedRecording = datasetExportService.export(session);
-            storageService.saveRecordingMetadata(session, exportedRecording.jsonlPath().toString());
+            ExportedRecording exported = datasetWriter.export(session);
+            storageService.saveRecordingMetadata(session, exported.jsonlPath().toString());
             statsService.incrementRecordings();
             if (session.label() == RecordingLabel.LEGIT) {
                 statsService.incrementLegitHits(session.hitCount());
             } else {
                 statsService.incrementCheatHits(session.hitCount());
             }
-            mlService.uploadDatasetAsync(session, exportedRecording.jsonlPath());
-        } catch (IOException exception) {
-            throw new IllegalStateException("Failed to persist recording " + session.sessionId(), exception);
+            if (upload) {
+                mlService.uploadDataset(session, exported.jsonlPath());
+            }
+        } catch (Exception exception) {
+            logger.log(Level.WARNING, "Failed to persist recording " + session.sessionId(), exception);
         }
     }
 
     private void notifyProgress(RecordingSession session) {
-        var placeholders = Map.of(
+        int hitCount = session.hitCount();
+        Map<String, String> placeholders = Map.of(
                 "label", session.label().apiValue(),
                 "player", session.playerName(),
-                "hits", Integer.toString(session.hitCount()),
+                "hits", Integer.toString(hitCount),
                 "initiator", session.initiatedByName()
         );
-        String plainMessage = "HybridAC record " + session.label().apiValue() + " for " + session.playerName() + ": " + session.hitCount() + " hits";
         if (session.initiatedByUuid() != null) {
             Player initiator = Bukkit.getPlayer(session.initiatedByUuid());
             if (initiator != null && initiator.isOnline()) {
-                messageService.sendActionBar(initiator, "recording.progress", placeholders);
+                if (TaskUtil.isFolia()) {
+                    TaskUtil.runEntity(plugin, initiator, () -> messageService.sendActionBar(initiator, "recording.progress", placeholders));
+                } else {
+                    messageService.sendActionBar(initiator, "recording.progress", placeholders);
+                }
                 return;
             }
         }
-        logger.info(plainMessage + " [started by " + session.initiatedByName() + "]");
+        if (hitCount % 10 == 0) {
+            logger.info("HybridAC record " + session.label().apiValue() + " for " + session.playerName() + ": " + hitCount + " hits");
+        }
     }
 }

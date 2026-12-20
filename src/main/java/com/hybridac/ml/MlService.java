@@ -1,48 +1,78 @@
 package com.hybridac.ml;
 
-import com.hybridac.config.HybridConfig;
-import com.hybridac.ml.client.MlClient;
-import com.hybridac.ml.dto.DatasetUploadRequest;
-import com.hybridac.ml.dto.InferenceRequest;
-import com.hybridac.model.HitSample;
-import com.hybridac.model.MlInferenceVerdict;
+import com.hybridac.ACPlugin;
+import com.hybridac.alert.AlertService;
+import com.hybridac.config.PluginConfig;
+import com.hybridac.ml.MlDto.DatasetUploadRequest;
+import com.hybridac.ml.MlDto.InferenceRequest;
+import com.hybridac.model.Models.HitSample;
+import com.hybridac.model.Models.MlVerdict;
+import com.hybridac.monitor.ActionbarMonitorService;
 import com.hybridac.player.PlayerData;
 import com.hybridac.recording.RecordingSession;
 import com.hybridac.stats.StatsService;
-import com.hybridac.storage.StorageService;
+import com.hybridac.storage.SQLiteStorageService;
+import com.hybridac.util.TaskUtil;
+import com.hybridac.violation.MlEvaluator;
+import com.hybridac.violation.MlEvaluator.Verdict;
+import com.hybridac.violation.SanctionService;
+import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 public final class MlService {
 
+    private static final long FLUSH_DELAY_TICKS = 100L;
+
+    private final ACPlugin plugin;
     private final Logger logger;
     private final MlClient mlClient;
-    private final StorageService storageService;
+    private final SQLiteStorageService storageService;
     private final StatsService statsService;
-    private final MlWindowScheduler windowScheduler;
-    private volatile HybridConfig config;
+    private final AlertService alertService;
+    private final SanctionService sanctionService;
+    private final ActionbarMonitorService monitorService;
+    private volatile PluginConfig config;
+    private volatile MlEvaluator evaluator;
+    private volatile String lastRecordedModelVersion = "";
 
-    public MlService(Logger logger, MlClient mlClient, StorageService storageService, StatsService statsService, HybridConfig config) {
-        this.logger = logger;
+    public MlService(
+            ACPlugin plugin,
+            MlClient mlClient,
+            SQLiteStorageService storageService,
+            StatsService statsService,
+            AlertService alertService,
+            SanctionService sanctionService,
+            ActionbarMonitorService monitorService,
+            PluginConfig config
+    ) {
+        this.plugin = plugin;
+        this.logger = plugin.getLogger();
         this.mlClient = mlClient;
         this.storageService = storageService;
         this.statsService = statsService;
-        this.windowScheduler = new MlWindowScheduler(config);
+        this.alertService = alertService;
+        this.sanctionService = sanctionService;
+        this.monitorService = monitorService;
         this.config = config;
+        this.evaluator = new MlEvaluator(config.detection());
     }
 
-    public void reconfigure(HybridConfig config) {
+    public void reconfigure(PluginConfig config) {
         this.config = config;
-        this.windowScheduler.reconfigure(config);
+        this.evaluator = new MlEvaluator(config.detection());
+        this.sanctionService.reconfigure(config.punishment());
     }
 
-    public void uploadDatasetAsync(RecordingSession session, Path filePath) {
-        if (!config.ml().enabled() || session.hitCount() == 0) {
+    public void uploadDataset(RecordingSession session, Path filePath) {
+        PluginConfig current = this.config;
+        if (!current.ml().enabled() || session.hitCount() == 0) {
             return;
         }
 
@@ -54,99 +84,113 @@ public final class MlService {
                 session.world(),
                 session.startedAt(),
                 session.hits(),
-                config.ml().model(),
+                current.ml().model(),
                 session.comment(),
-                org.bukkit.Bukkit.getServer().getName()
+                session.serverName()
         );
 
         mlClient.uploadDataset(request).whenComplete((result, throwable) -> {
             if (throwable != null) {
-                Throwable cause = throwable;
-                while (cause.getCause() != null) {
-                    cause = cause.getCause();
-                }
-                logger.log(Level.WARNING, "Failed to upload recording " + filePath + " (ML service unreachable: " + cause.toString() + ")");
+                logger.log(Level.WARNING, "Dataset upload failed for " + filePath + ": " + rootCauseMessage(throwable));
                 storageService.saveMlRequest(session.playerUuid(), "dataset_upload", session.hitCount(), 500, "upload_failed");
                 return;
             }
-            String modelVersion = result.body() == null ? "upload_only" : "upload_only";
-            storageService.saveMlRequest(session.playerUuid(), "dataset_upload", session.hitCount(), result.statusCode(), modelVersion);
+            boolean accepted = result.body() != null && result.body().accepted();
+            storageService.saveMlRequest(session.playerUuid(), "dataset_upload", session.hitCount(), result.statusCode(), accepted ? "uploaded" : "upload_rejected");
         });
     }
 
-    public void handleHitForInference(Player player, PlayerData playerData, HitSample sample) {
-        if (!playerData.collecting()) {
-            playerData.collecting(true);
-            playerData.accumulatedHits().clear();
-            var plugin = org.bukkit.plugin.java.JavaPlugin.getPlugin(com.hybridac.ACPlugin.class);
-            com.hybridac.util.TaskUtil.runEntityDelayed(plugin, player, () -> {
-                if (player.isOnline()) {
-                    List<HitSample> hitsToSend = new java.util.ArrayList<>(playerData.accumulatedHits());
-                    playerData.accumulatedHits().clear();
-                    playerData.collecting(false);
-                    if (!hitsToSend.isEmpty()) {
-                        submitWindowInference(player, playerData, hitsToSend);
-                    }
-                }
-            }, 200L);
+    public void handleHit(Player player, PlayerData playerData, HitSample sample) {
+        PluginConfig current = this.config;
+        if (!current.ml().enabled()) {
+            return;
         }
-        playerData.accumulatedHits().add(sample);
+        int windowSize = current.detection().windowSize();
+        int minHitWindow = current.detection().minimumHitWindow();
+        long token = playerData.enqueueHit(sample, windowSize);
+        if (token < 0L) {
+            List<HitSample> batch = playerData.drainIfReady(0L, 1, true);
+            if (!batch.isEmpty()) {
+                submitInference(player.getUniqueId(), player.getName(), playerData, batch);
+            }
+            return;
+        }
+        if (token > 0L) {
+            UUID playerUuid = player.getUniqueId();
+            TaskUtil.runEntityDelayed(plugin, player, () -> {
+                List<HitSample> batch = playerData.drainIfReady(token, minHitWindow, false);
+                if (batch.isEmpty()) {
+                    return;
+                }
+                Player online = Bukkit.getPlayer(playerUuid);
+                if (online != null && online.isOnline()) {
+                    submitInference(playerUuid, online.getName(), playerData, batch);
+                }
+            }, FLUSH_DELAY_TICKS);
+        }
     }
 
-    public void submitWindowInference(Player player, PlayerData playerData, List<HitSample> hits) {
-        if (!config.ml().enabled()) {
+    private void submitInference(UUID playerUuid, String playerName, PlayerData playerData, List<HitSample> hits) {
+        PluginConfig current = this.config;
+        if (!current.ml().enabled() || hits.isEmpty()) {
             return;
         }
 
-        InferenceRequest request = new InferenceRequest(player.getUniqueId().toString(), hits.size(), hits, config.ml().model());
+        InferenceRequest request = new InferenceRequest(playerUuid.toString(), hits.size(), hits, current.ml().model());
         mlClient.infer(request).whenComplete((result, throwable) -> {
             if (throwable != null) {
-                Throwable cause = throwable;
-                while (cause.getCause() != null) {
-                    cause = cause.getCause();
-                }
-                logger.log(Level.WARNING, "Failed to infer window for " + player.getName() + " (ML service unreachable: " + cause.toString() + ")");
-                storageService.saveMlRequest(player.getUniqueId(), "infer", hits.size(), 500, "infer_failed");
+                logger.log(Level.WARNING, "ML inference failed for " + playerName + ": " + rootCauseMessage(throwable));
+                storageService.saveMlRequest(playerUuid, "infer", hits.size(), 500, "infer_failed");
                 return;
             }
             if (result.body() == null) {
-                storageService.saveMlRequest(player.getUniqueId(), "infer", hits.size(), result.statusCode(), "empty_response");
+                storageService.saveMlRequest(playerUuid, "infer", hits.size(), result.statusCode(), "empty_response");
                 return;
             }
 
-            String modelVer = (result.body().modelVersion() != null && !result.body().modelVersion().isBlank())
-                    ? result.body().modelVersion()
-                    : (config.ml().model() != null ? config.ml().model() : "standard");
-            String featureVer = (result.body().featureVersion() != null && !result.body().featureVersion().isBlank())
-                    ? result.body().featureVersion()
-                    : "v1.0";
+            String modelVer = notBlankOr(result.body().modelVersion(), current.ml().model());
+            String featureVer = notBlankOr(result.body().featureVersion(), "window-v2");
+            double rawProb = result.body().probabilityCheat();
+            double probability = Double.isFinite(rawProb) ? Math.max(0.0D, Math.min(1.0D, rawProb)) : 0.0D;
 
-            MlInferenceVerdict verdict = new MlInferenceVerdict(
-                    result.body().probabilityCheat(),
-                    result.body().label(),
-                    modelVer,
-                    featureVer,
-                    Instant.now()
-            );
+            Instant inferredAt = Instant.now();
+            MlVerdict mlVerdict = new MlVerdict(probability, result.body().label(), modelVer, featureVer, inferredAt);
+
             statsService.incrementMlInferences();
-            storageService.saveMlRequest(player.getUniqueId(), "infer", hits.size(), result.statusCode(), modelVer);
+            if (!modelVer.equals(lastRecordedModelVersion)) {
+                lastRecordedModelVersion = modelVer;
+                statsService.updateModelMetadata(modelVer, inferredAt.toString());
+            }
+            storageService.saveMlRequest(playerUuid, "infer", hits.size(), result.statusCode(), modelVer);
 
-            var plugin = org.bukkit.plugin.java.JavaPlugin.getPlugin(com.hybridac.ACPlugin.class);
-            com.hybridac.util.TaskUtil.runEntity(plugin, player, () -> {
-                Player onlinePlayer = org.bukkit.Bukkit.getPlayer(player.getUniqueId());
-                if (onlinePlayer != null && onlinePlayer.isOnline()) {
-                    plugin.bootstrapContext().violationManager().processMlVerdict(onlinePlayer, playerData, verdict);
-                    if (plugin.bootstrapContext().monitorService() != null) {
-                        plugin.bootstrapContext().monitorService().notifyInference(
-                                onlinePlayer.getUniqueId(),
-                                onlinePlayer.getName(),
-                                verdict.probabilityCheat(),
-                                playerData.combatSession().estimatedCps(),
-                                verdict.modelVersion()
-                        );
-                    }
+            Player online = Bukkit.getPlayer(playerUuid);
+            if (online == null || !online.isOnline()) {
+                return;
+            }
+            TaskUtil.runEntity(plugin, online, () -> {
+                Player currentOnline = Bukkit.getPlayer(playerUuid);
+                if (currentOnline == null || !currentOnline.isOnline()) {
+                    return;
                 }
+                playerData.suspicionState().recordMlVerdict(mlVerdict);
+                Verdict verdict = evaluator.evaluate(playerData.suspicionState());
+                storageService.saveSuspicionSummary(playerUuid, playerData.suspicionState().snapshot());
+                alertService.publish(currentOnline, verdict, modelVer);
+                sanctionService.handleVerdict(currentOnline, playerData.suspicionState(), verdict);
+                monitorService.notifyInference(playerUuid, currentOnline.getName(), playerData.suspicionState().displayProbability(), playerData.combatSession().cpsContext());
             });
         });
+    }
+
+    private String notBlankOr(String value, String fallback) {
+        return value != null && !value.isBlank() ? value : fallback;
+    }
+
+    private String rootCauseMessage(Throwable throwable) {
+        Throwable cause = throwable;
+        while (cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        return cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName();
     }
 }

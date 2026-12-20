@@ -1,89 +1,105 @@
 package com.hybridac.violation;
 
-import com.hybridac.config.DetectionPunishmentSettings;
-import com.hybridac.config.HybridConfig;
-import com.hybridac.config.PunishmentActionSettings;
-import com.hybridac.config.PunishmentThresholdSettings;
+import com.hybridac.config.PluginConfig;
 import com.hybridac.stats.StatsService;
-import com.hybridac.storage.StorageService;
+import com.hybridac.storage.SQLiteStorageService;
+import com.hybridac.util.TaskUtil;
+import com.hybridac.violation.MlEvaluator.Verdict;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
+import org.bukkit.inventory.meta.Damageable;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 public final class SanctionService {
 
-    private final JavaPlugin plugin;
-    private final StorageService storageService;
-    private final StatsService statsService;
-    private final Map<UUID, Map<String, DetectionSessionState>> detectionStates = new ConcurrentHashMap<>();
-    private final Map<UUID, ActiveSanctions> activeSanctions = new ConcurrentHashMap<>();
-    private volatile HybridConfig config;
+    private static final Pattern SAFE_NAME = Pattern.compile("[^A-Za-z0-9_]");
 
-    public SanctionService(JavaPlugin plugin, StorageService storageService, StatsService statsService, HybridConfig config) {
+    private final JavaPlugin plugin;
+    private final SQLiteStorageService storageService;
+    private final StatsService statsService;
+    private final Map<UUID, SessionState> sessionStates = new ConcurrentHashMap<>();
+    private final Map<UUID, ActiveSanctions> activeSanctions = new ConcurrentHashMap<>();
+    private volatile PluginConfig.Punishment config;
+
+    public SanctionService(JavaPlugin plugin, SQLiteStorageService storageService, StatsService statsService, PluginConfig.Punishment config) {
         this.plugin = plugin;
         this.storageService = storageService;
         this.statsService = statsService;
         this.config = config;
     }
 
-    public void reconfigure(HybridConfig config) {
+    public void reconfigure(PluginConfig.Punishment config) {
         this.config = config;
     }
 
     public void clear(UUID playerUuid) {
-        detectionStates.remove(playerUuid);
+        sessionStates.remove(playerUuid);
         activeSanctions.remove(playerUuid);
     }
 
-    public DetectionSignalProgress registerVl(Player player, String detectionId, String detail) {
-        DetectionPunishmentSettings settings = config.punishment().detection(detectionId);
-        if (!settings.enabled()) {
-            return new DetectionSignalProgress(0.0D, 0.0D, false);
+    public void handleVerdict(Player player, PlayerSuspicionState suspicionState, Verdict verdict) {
+        if (!verdict.alert() && !verdict.punish()) {
+            return;
         }
-        long now = System.currentTimeMillis();
-        DetectionSessionState state = state(player.getUniqueId(), detectionId);
-        double progress = state.recordVl(now, settings.sessionWindowSeconds() * 1_000L);
-        boolean triggered = applyThresholds(player, detectionId, detail, progress, settings, state, now);
-        return new DetectionSignalProgress(progress, settings.maxVlThreshold(), triggered);
-    }
+        PluginConfig.Punishment current = this.config;
+        if (current.alertOnly() || current.thresholds().isEmpty()) {
+            return;
+        }
 
-    public DetectionSignalProgress registerPercent(Player player, String detectionId, double percent, String detail) {
-        DetectionPunishmentSettings settings = config.punishment().detection(detectionId);
-        if (!settings.enabled()) {
-            return new DetectionSignalProgress(0.0D, 0.0D, false);
-        }
         long now = System.currentTimeMillis();
-        DetectionSessionState state = state(player.getUniqueId(), detectionId);
-        double progress = state.recordPercent(percent, now, settings.sessionWindowSeconds() * 1_000L);
-        boolean triggered = applyThresholds(player, detectionId, detail, progress, settings, state, now);
-        double maxThreshold = settings.thresholds().stream().mapToDouble(PunishmentThresholdSettings::threshold).max().orElse(100.0D);
-        return new DetectionSignalProgress(progress, maxThreshold, triggered);
+        long minIntervalMillis = current.minimumIntervalSeconds() * 1_000L;
+        if (minIntervalMillis > 0L && now - suspicionState.lastActionMillis() < minIntervalMillis) {
+            return;
+        }
+
+        double smoothedPercent = Math.min(100.0D, Math.max(0.0D, verdict.smoothedScore() * 100.0D));
+        SessionState session = sessionStates.computeIfAbsent(player.getUniqueId(), ignored -> new SessionState());
+        boolean executedAny = false;
+
+        synchronized (session) {
+            session.resetIfExpired(now, current.sessionWindowSeconds() * 1_000L);
+            for (PluginConfig.Threshold threshold : current.thresholds()) {
+                if (smoothedPercent < threshold.value()) {
+                    continue;
+                }
+                if (threshold.value() >= 90.0D && !verdict.punish()) {
+                    continue;
+                }
+                if (!session.applied.add(threshold.value())) {
+                    continue;
+                }
+                executeThreshold(player, smoothedPercent, threshold, now);
+                executedAny = true;
+            }
+        }
+
+        if (executedAny) {
+            suspicionState.markAction(now);
+        }
     }
 
     public double applyOutgoingDamage(Player player, double damage) {
         ActiveSanctions sanctions = activeSanctions.get(player.getUniqueId());
-        if (sanctions == null) {
-            return damage;
-        }
-        return damage * sanctions.outgoingDamageMultiplier(System.currentTimeMillis());
+        return sanctions == null ? damage : damage * sanctions.outgoingDamageMultiplier(System.currentTimeMillis());
     }
 
     public double applyIncomingDamage(Player player, double damage) {
         ActiveSanctions sanctions = activeSanctions.get(player.getUniqueId());
-        if (sanctions == null) {
-            return damage;
-        }
-        return damage * sanctions.incomingDamageMultiplier(System.currentTimeMillis());
+        return sanctions == null ? damage : damage * sanctions.incomingDamageMultiplier(System.currentTimeMillis());
     }
 
     public void applyArmorDamage(Player player) {
@@ -92,23 +108,33 @@ public final class SanctionService {
             return;
         }
         double multiplier = sanctions.armorDamageMultiplier(System.currentTimeMillis());
-        if (multiplier <= 1.0D) {
+        if (!Double.isFinite(multiplier) || multiplier <= 1.0D) {
             return;
         }
+        int extraDamage = (int) Math.min(1000L, Math.max(1L, Math.round(multiplier - 1.0D)));
         PlayerInventory inventory = player.getInventory();
         ItemStack[] armor = inventory.getArmorContents();
         boolean updated = false;
-        int extraDamage = Math.max(1, (int) Math.round(multiplier - 1.0D));
+
         for (int i = 0; i < armor.length; i++) {
             ItemStack item = armor[i];
-            if (item == null || item.getType() == Material.AIR || item.getType().getMaxDurability() <= 0) {
+            if (item == null || item.getType() == Material.AIR) {
                 continue;
             }
-            short nextDamage = (short) (item.getDurability() + extraDamage);
-            if (nextDamage >= item.getType().getMaxDurability()) {
+            int maxDurability = item.getType().getMaxDurability();
+            if (maxDurability <= 0) {
+                continue;
+            }
+            ItemMeta meta = item.getItemMeta();
+            if (!(meta instanceof Damageable damageable) || meta.isUnbreakable()) {
+                continue;
+            }
+            int nextDamage = damageable.getDamage() + extraDamage;
+            if (nextDamage >= maxDurability) {
                 armor[i] = null;
             } else {
-                item.setDurability(nextDamage);
+                damageable.setDamage(nextDamage);
+                item.setItemMeta(meta);
                 armor[i] = item;
             }
             updated = true;
@@ -123,83 +149,163 @@ public final class SanctionService {
         if (sanctions == null) {
             return null;
         }
-        Location anchor = sanctions.freezeAnchor(System.currentTimeMillis());
-        if (anchor == null || !sanctions.hasActiveEffects(System.currentTimeMillis())) {
-            if (!sanctions.hasActiveEffects(System.currentTimeMillis())) {
-                activeSanctions.remove(player.getUniqueId());
-            }
-            return null;
+        long now = System.currentTimeMillis();
+        Location anchor = sanctions.freezeAnchor(now);
+        if (anchor == null && !sanctions.hasActiveEffects(now)) {
+            activeSanctions.remove(player.getUniqueId());
         }
         return anchor;
     }
 
-    private DetectionSessionState state(UUID playerUuid, String detectionId) {
-        return detectionStates
-                .computeIfAbsent(playerUuid, ignored -> new ConcurrentHashMap<>())
-                .computeIfAbsent(detectionId, ignored -> new DetectionSessionState());
-    }
-
-    private boolean applyThresholds(Player player, String detectionId, String detail, double progress, DetectionPunishmentSettings settings, DetectionSessionState state, long now) {
-        boolean triggered = false;
-        for (PunishmentThresholdSettings threshold : settings.thresholds()) {
-            if (progress < threshold.threshold() || !state.markThresholdTriggered(threshold.threshold())) {
-                continue;
+    private void executeThreshold(Player player, double progress, PluginConfig.Threshold threshold, long now) {
+        for (PluginConfig.Action action : threshold.actions()) {
+            long untilMillis = now + Math.max(1L, action.durationSeconds()) * 1_000L;
+            switch (action.normalizedType()) {
+                case "COMMAND" -> dispatchCommands(player, progress, threshold.value(), action.commands());
+                case "REDUCE_DAMAGE" -> sanctions(player.getUniqueId()).applyOutgoingDamage(sanitize(action.multiplier(), 0.0D, 1.0D), untilMillis);
+                case "INCREASE_DAMAGE" -> sanctions(player.getUniqueId()).applyIncomingDamage(sanitize(action.multiplier(), 1.0D, 10.0D), untilMillis);
+                case "ARMOR_BREAK" -> sanctions(player.getUniqueId()).applyArmorDamage(sanitize(action.multiplier(), 1.0D, 100.0D), untilMillis);
+                case "FREEZE" -> sanctions(player.getUniqueId()).freeze(player.getLocation(), untilMillis);
+                default -> plugin.getLogger().warning("Unknown punishment action type: " + action.type());
             }
-            triggered = true;
-            if (config.punishment().alertOnly()) {
-                continue;
-            }
-            executeThreshold(player, detectionId, progress, threshold, detail, now);
-        }
-        return triggered;
-    }
-
-    private void executeThreshold(Player player, String detectionId, double progress, PunishmentThresholdSettings threshold, String detail, long now) {
-        for (PunishmentActionSettings action : threshold.actions()) {
-            executeAction(player, detectionId, progress, threshold.threshold(), detail, action, now);
         }
         storageService.savePunishment(
                 player.getUniqueId(),
                 player.getName(),
                 progress,
-                List.of(detectionId, "progress=" + format(progress), "threshold=" + format(threshold.threshold()), detail)
+                List.of("ml", "progress=" + format(progress), "threshold=" + format(threshold.value()))
         );
         statsService.incrementPunishments();
     }
 
-    private void executeAction(Player player, String detectionId, double progress, double threshold, String detail, PunishmentActionSettings action, long now) {
-        long untilMillis = now + Math.max(1L, action.durationSeconds()) * 1_000L;
-        switch (action.normalizedType()) {
-            case "COMMAND" -> dispatchCommands(player, detectionId, progress, threshold, detail, action.commands());
-            case "REDUCE_DAMAGE" -> sanctions(player.getUniqueId()).applyOutgoingDamage(action.multiplier(), untilMillis);
-            case "INCREASE_DAMAGE" -> sanctions(player.getUniqueId()).applyIncomingDamage(action.multiplier(), untilMillis);
-            case "ARMOR_BREAK" -> sanctions(player.getUniqueId()).applyArmorDamage(action.multiplier(), untilMillis);
-            case "FREEZE" -> sanctions(player.getUniqueId()).freeze(player.getLocation(), untilMillis);
-            default -> plugin.getLogger().warning("Unknown punishment action type: " + action.type());
-        }
-    }
-
-    private void dispatchCommands(Player player, String detectionId, double progress, double threshold, String detail, List<String> commands) {
-        ConsoleCommandSender console = Bukkit.getConsoleSender();
-        for (String command : commands) {
-            String resolved = command
-                    .replace("%player%", player.getName())
-                    .replace("%check%", detectionId)
-                    .replace("%progress%", format(progress))
-                    .replace("%threshold%", format(threshold))
-                    .replace("%detail%", detail);
-            Bukkit.dispatchCommand(console, resolved);
-        }
+    private void dispatchCommands(Player player, double progress, double threshold, List<String> commands) {
+        String safePlayer = SAFE_NAME.matcher(player.getName()).replaceAll("");
+        String formattedProgress = format(progress);
+        String formattedThreshold = format(threshold);
+        TaskUtil.runGlobal(plugin, () -> {
+            for (String command : commands) {
+                String resolved = command
+                        .replace("%player%", safePlayer)
+                        .replace("%check%", "ml")
+                        .replace("%progress%", formattedProgress)
+                        .replace("%threshold%", formattedThreshold)
+                        .replace("%detail%", "ml=" + formattedProgress + "%")
+                        .replace('\r', ' ')
+                        .replace('\n', ' ')
+                        .trim();
+                if (!resolved.isEmpty()) {
+                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), resolved);
+                }
+            }
+        });
     }
 
     private ActiveSanctions sanctions(UUID playerUuid) {
         return activeSanctions.computeIfAbsent(playerUuid, ignored -> new ActiveSanctions());
     }
 
+    private double sanitize(double value, double min, double max) {
+        return Double.isFinite(value) ? Math.max(min, Math.min(max, value)) : min;
+    }
+
     private String format(double value) {
         if (Math.abs(value - Math.rint(value)) < 1.0E-9D) {
             return Integer.toString((int) Math.rint(value));
         }
-        return String.format(java.util.Locale.ROOT, "%.2f", value);
+        return String.format(Locale.ROOT, "%.2f", value);
+    }
+
+    private static final class SessionState {
+        private long lastSignalMillis;
+        private final Set<Double> applied = new HashSet<>();
+
+        private void resetIfExpired(long now, long windowMillis) {
+            if (lastSignalMillis > 0L && windowMillis > 0L && now - lastSignalMillis > windowMillis) {
+                applied.clear();
+            }
+            lastSignalMillis = now;
+        }
+    }
+
+    private static final class ActiveSanctions {
+        private double outgoingDamageMultiplier = 1.0D;
+        private long outgoingDamageUntilMillis;
+        private double incomingDamageMultiplier = 1.0D;
+        private long incomingDamageUntilMillis;
+        private double armorDamageMultiplier = 1.0D;
+        private long armorDamageUntilMillis;
+        private Location freezeAnchor;
+        private long freezeUntilMillis;
+
+        private synchronized void applyOutgoingDamage(double multiplier, long untilMillis) {
+            cleanup(System.currentTimeMillis());
+            outgoingDamageMultiplier = Math.min(outgoingDamageMultiplier, multiplier);
+            outgoingDamageUntilMillis = Math.max(outgoingDamageUntilMillis, untilMillis);
+        }
+
+        private synchronized void applyIncomingDamage(double multiplier, long untilMillis) {
+            cleanup(System.currentTimeMillis());
+            incomingDamageMultiplier = Math.max(incomingDamageMultiplier, multiplier);
+            incomingDamageUntilMillis = Math.max(incomingDamageUntilMillis, untilMillis);
+        }
+
+        private synchronized void applyArmorDamage(double multiplier, long untilMillis) {
+            cleanup(System.currentTimeMillis());
+            armorDamageMultiplier = Math.max(armorDamageMultiplier, multiplier);
+            armorDamageUntilMillis = Math.max(armorDamageUntilMillis, untilMillis);
+        }
+
+        private synchronized void freeze(Location anchor, long untilMillis) {
+            cleanup(System.currentTimeMillis());
+            freezeAnchor = anchor == null ? null : anchor.clone();
+            freezeUntilMillis = Math.max(freezeUntilMillis, untilMillis);
+        }
+
+        private synchronized double outgoingDamageMultiplier(long now) {
+            cleanup(now);
+            return outgoingDamageMultiplier;
+        }
+
+        private synchronized double incomingDamageMultiplier(long now) {
+            cleanup(now);
+            return incomingDamageMultiplier;
+        }
+
+        private synchronized double armorDamageMultiplier(long now) {
+            cleanup(now);
+            return armorDamageMultiplier;
+        }
+
+        private synchronized Location freezeAnchor(long now) {
+            cleanup(now);
+            return freezeAnchor == null ? null : freezeAnchor.clone();
+        }
+
+        private synchronized boolean hasActiveEffects(long now) {
+            cleanup(now);
+            return outgoingDamageUntilMillis > now
+                    || incomingDamageUntilMillis > now
+                    || armorDamageUntilMillis > now
+                    || freezeUntilMillis > now;
+        }
+
+        private void cleanup(long now) {
+            if (outgoingDamageUntilMillis <= now) {
+                outgoingDamageMultiplier = 1.0D;
+                outgoingDamageUntilMillis = 0L;
+            }
+            if (incomingDamageUntilMillis <= now) {
+                incomingDamageMultiplier = 1.0D;
+                incomingDamageUntilMillis = 0L;
+            }
+            if (armorDamageUntilMillis <= now) {
+                armorDamageMultiplier = 1.0D;
+                armorDamageUntilMillis = 0L;
+            }
+            if (freezeUntilMillis <= now) {
+                freezeAnchor = null;
+                freezeUntilMillis = 0L;
+            }
+        }
     }
 }

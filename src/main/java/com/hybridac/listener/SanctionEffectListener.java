@@ -29,26 +29,29 @@ public final class SanctionEffectListener implements Listener {
             damage = sanctionService.applyIncomingDamage(victim, damage);
             sanctionService.applyArmorDamage(victim);
         }
-        event.setDamage(damage);
+        if (Double.isFinite(damage) && damage >= 0.0D) {
+            event.setDamage(damage);
+        }
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onMove(PlayerMoveEvent event) {
-        if (event.getTo() == null) {
+        Location to = event.getTo();
+        if (to == null || to.getWorld() == null) {
             return;
         }
         Location anchor = sanctionService.freezeAnchor(event.getPlayer());
-        if (anchor == null) {
+        if (anchor == null || anchor.getWorld() == null) {
             return;
         }
-        if (!anchor.getWorld().equals(event.getTo().getWorld())) {
-            event.setTo(anchor);
+        if (!anchor.getWorld().equals(to.getWorld())) {
+            event.getPlayer().teleportAsync(anchor);
             return;
         }
-        if (event.getTo().toVector().distanceSquared(anchor.toVector()) <= FREEZE_EPSILON_SQUARED) {
+        if (to.distanceSquared(anchor) <= FREEZE_EPSILON_SQUARED) {
             return;
         }
-        Location corrected = event.getTo().clone();
+        Location corrected = to.clone();
         corrected.setX(anchor.getX());
         corrected.setY(anchor.getY());
         corrected.setZ(anchor.getZ());
