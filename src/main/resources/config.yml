@@ -19,13 +19,11 @@ hybrid:
   punish-threshold: 0.90
   hysteresis: 0.05
   minimum-hit-window: 20
-  smoothing-factor: 0.35
+  smoothing-factor: 0.65
 
 ml:
   enabled: true
   base-url: "https://hybridac.ru/api/v1/ml"
-  api-key: ""
-  model: "lite"
 
 storage:
   sqlite-path: "plugins/HybridAC/hybridac.db"

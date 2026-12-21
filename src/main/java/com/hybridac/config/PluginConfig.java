@@ -125,15 +125,10 @@ public record PluginConfig(
             punishThreshold = alertThreshold;
         }
         double hysteresis = clampUnit(hybridSec != null ? hybridSec.getDouble("hysteresis", 0.05D) : 0.05D, 0.05D);
-        double smoothing = clampUnit(hybridSec != null ? hybridSec.getDouble("smoothing-factor", 0.35D) : 0.35D, 0.35D);
+        double smoothing = clampUnit(hybridSec != null ? hybridSec.getDouble("smoothing-factor", 0.65D) : 0.65D, 0.65D);
 
         int yellow = clampInt(alertSec != null ? alertSec.getInt("yellow-threshold", 40) : 40, 0, 100);
         int red = clampInt(alertSec != null ? alertSec.getInt("red-threshold", 70) : 70, yellow, 100);
-
-        String model = mlSec != null ? mlSec.getString("model", DEFAULT_MODEL) : DEFAULT_MODEL;
-        if (model == null || model.isBlank()) {
-            model = DEFAULT_MODEL;
-        }
 
         return new PluginConfig(
                 language,
@@ -146,8 +141,8 @@ public record PluginConfig(
                 new Ml(
                         mlSec == null || mlSec.getBoolean("enabled", true),
                         mlSec != null ? mlSec.getString("base-url", DEFAULT_BASE_URL) : DEFAULT_BASE_URL,
-                        mlSec != null ? mlSec.getString("api-key", "") : "",
-                        model.trim()
+                        "",
+                        DEFAULT_MODEL
                 ),
                 new Storage(
                         storageSec != null ? storageSec.getString("sqlite-path", "plugins/HybridAC/hybridac.db") : "plugins/HybridAC/hybridac.db",
