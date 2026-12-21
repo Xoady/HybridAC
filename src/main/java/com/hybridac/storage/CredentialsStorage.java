@@ -1,6 +1,6 @@
 package com.hybridac.storage;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -32,7 +32,6 @@ public final class CredentialsStorage {
         this.cached = readFromFile().orElse(null);
     }
 
-    @JsonIgnoreProperties(ignoreUnknown = true)
     public record CredentialsRecord(
             String apiKey,
             String mlBearer,
@@ -90,7 +89,19 @@ public final class CredentialsStorage {
             return Optional.empty();
         }
         try {
-            return Optional.ofNullable(mapper.readValue(file, CredentialsRecord.class));
+            JsonNode root = mapper.readTree(file);
+            if (root == null || !root.isObject()) {
+                return Optional.empty();
+            }
+            return Optional.of(new CredentialsRecord(
+                    root.path("apiKey").asText(""),
+                    root.path("mlBearer").asText(""),
+                    root.path("serverName").asText(""),
+                    root.path("plan").asText(""),
+                    root.path("model").asText(""),
+                    root.path("mlEndpoint").asText(""),
+                    root.path("pairedAt").asLong(0L)
+            ));
         } catch (IOException exception) {
             plugin.getLogger().log(Level.WARNING, "Failed to parse credentials from " + file.getAbsolutePath(), exception);
             return Optional.empty();

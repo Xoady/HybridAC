@@ -1,6 +1,7 @@
 package com.hybridac.ml;
 
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -22,6 +23,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 public final class MlClient {
 
@@ -67,11 +69,11 @@ public final class MlClient {
     }
 
     public CompletableFuture<HttpResult<DatasetUploadResponse>> uploadDataset(DatasetUploadRequest request) {
-        return postJson("/dataset/upload", request, DatasetUploadResponse.class, false);
+        return postJson("/dataset/upload", request, MlClient::parseDatasetUploadResponse, false);
     }
 
     public CompletableFuture<HttpResult<InferenceResponse>> infer(InferenceRequest request) {
-        return postJson("/infer", request, InferenceResponse.class, true);
+        return postJson("/infer", request, MlClient::parseInferenceResponse, true);
     }
 
     public void shutdown() {
@@ -85,7 +87,31 @@ public final class MlClient {
                 .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     }
 
-    private <T, R> CompletableFuture<HttpResult<R>> postJson(String path, T payload, Class<R> responseType, boolean retryOnIoError) {
+    static InferenceResponse parseInferenceResponse(JsonNode node) {
+        double probability = node.hasNonNull("probability_cheat")
+                ? node.path("probability_cheat").asDouble(0.0D)
+                : node.path("probabilityCheat").asDouble(0.0D);
+        String label = readText(node, "label", "");
+        String modelVersion = readText(node, "model_version", readText(node, "modelVersion", ""));
+        String featureVersion = readText(node, "feature_version", readText(node, "featureVersion", ""));
+        return new InferenceResponse(probability, label, modelVersion, featureVersion);
+    }
+
+    static DatasetUploadResponse parseDatasetUploadResponse(JsonNode node) {
+        return new DatasetUploadResponse(node.path("accepted").asBoolean(false));
+    }
+
+    private static String readText(JsonNode node, String field, String fallback) {
+        JsonNode value = node.get(field);
+        return value == null || value.isNull() ? fallback : value.asText(fallback);
+    }
+
+    private <T, R> CompletableFuture<HttpResult<R>> postJson(
+            String path,
+            T payload,
+            Function<JsonNode, R> parser,
+            boolean retryOnIoError
+    ) {
         PluginConfig.Ml current = this.settings;
         String baseUrl = stripTrailingSlash(current.baseUrl());
         String normalizedPath = path.startsWith("/") ? path : "/" + path;
@@ -99,7 +125,7 @@ public final class MlClient {
         }
 
         CompletableFuture<HttpResult<R>> promise = new CompletableFuture<>();
-        attemptPost(uri, normalizedPath, jsonBody, current.apiKey(), responseType, retryOnIoError, 1, promise);
+        attemptPost(uri, normalizedPath, jsonBody, current.apiKey(), parser, retryOnIoError, 1, promise);
         return promise;
     }
 
@@ -108,7 +134,7 @@ public final class MlClient {
             String normalizedPath,
             String jsonBody,
             String bearer,
-            Class<R> responseType,
+            Function<JsonNode, R> parser,
             boolean retryOnIoError,
             int attempt,
             CompletableFuture<HttpResult<R>> promise
@@ -127,7 +153,7 @@ public final class MlClient {
                         Throwable cause = unwrap(throwable);
                         boolean canRetry = attempt < MAX_ATTEMPTS && (cause instanceof ConnectException || (retryOnIoError && cause instanceof IOException));
                         if (canRetry && !retryScheduler.isShutdown()) {
-                            scheduleRetry(uri, normalizedPath, jsonBody, bearer, responseType, retryOnIoError, attempt, promise);
+                            scheduleRetry(uri, normalizedPath, jsonBody, bearer, parser, retryOnIoError, attempt, promise);
                         } else {
                             promise.completeExceptionally(new IllegalStateException("ML request failed for " + normalizedPath, cause));
                         }
@@ -138,7 +164,7 @@ public final class MlClient {
                     if (status >= 200 && status < 300) {
                         try {
                             String body = response.body();
-                            R mapped = body == null || body.isBlank() ? null : objectMapper.readValue(body, responseType);
+                            R mapped = body == null || body.isBlank() ? null : parser.apply(objectMapper.readTree(body));
                             promise.complete(new HttpResult<>(status, mapped));
                         } catch (IOException exception) {
                             promise.completeExceptionally(new IllegalStateException("ML invalid JSON for " + normalizedPath, exception));
@@ -147,7 +173,7 @@ public final class MlClient {
                     }
 
                     if (isRetryableStatus(status) && attempt < MAX_ATTEMPTS && !retryScheduler.isShutdown()) {
-                        scheduleRetry(uri, normalizedPath, jsonBody, bearer, responseType, retryOnIoError, attempt, promise);
+                        scheduleRetry(uri, normalizedPath, jsonBody, bearer, parser, retryOnIoError, attempt, promise);
                     } else {
                         promise.completeExceptionally(new IllegalStateException("ML HTTP " + status + " for " + normalizedPath + ": " + summarizeBody(response.body())));
                     }
@@ -159,7 +185,7 @@ public final class MlClient {
             String normalizedPath,
             String jsonBody,
             String bearer,
-            Class<R> responseType,
+            Function<JsonNode, R> parser,
             boolean retryOnIoError,
             int attempt,
             CompletableFuture<HttpResult<R>> promise
@@ -172,7 +198,7 @@ public final class MlClient {
                         return;
                     }
                     try {
-                        httpExecutor.submit(() -> attemptPost(uri, normalizedPath, jsonBody, bearer, responseType, retryOnIoError, attempt + 1, promise));
+                        httpExecutor.submit(() -> attemptPost(uri, normalizedPath, jsonBody, bearer, parser, retryOnIoError, attempt + 1, promise));
                     } catch (RuntimeException exception) {
                         promise.completeExceptionally(exception);
                     }

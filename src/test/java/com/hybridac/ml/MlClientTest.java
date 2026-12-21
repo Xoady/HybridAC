@@ -52,6 +52,13 @@ class MlClientTest {
         assertEquals("cheat", response.label());
         assertEquals("model-1", response.modelVersion());
         assertEquals("window-v2", response.featureVersion());
+
+        JsonNode tree = MlClient.createObjectMapper().readTree(json);
+        InferenceResponse parsed = MlClient.parseInferenceResponse(tree);
+        assertEquals(0.91D, parsed.probabilityCheat(), 1.0E-9D);
+        assertEquals("cheat", parsed.label());
+        assertEquals("model-1", parsed.modelVersion());
+        assertEquals("window-v2", parsed.featureVersion());
     }
 
     private HitSample sampleHit() {
