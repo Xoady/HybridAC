@@ -36,11 +36,7 @@ punishment:
   cooldown-seconds: 5
   flags:
     1:
-      - "kick %player% HybridAC (%probability%%)"
-    2:
-      - "tempban %player% 7d HybridAC (%probability%%)"
-    3:
-      - "ban %player% HybridAC (%probability%%)"
+      - "kick %player% HybridAC detected cheats"
 
 menu:
   title: "&#FFFFFFПодозрительные игроки"
