@@ -22,6 +22,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Set up JDK 25
+        id: jdk25
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -34,8 +41,17 @@ jobs:
       - name: Make Gradlew Executable
         run: chmod +x gradlew
 
-      - name: Test & Build Plugin Jar
+      - name: Test (JDK 21) & Build Plugin Jar
         run: ./gradlew test pluginJar --console=plain
+
+      - name: Verify Tests on JDK 25 (Paper 1.21.4 API)
+        run: ./gradlew test --rerun-tasks --console=plain -PtestJavaExecutable="${{ steps.jdk25.outputs.path }}/bin/java"
+
+      - name: Verify Compile & Tests on Paper 26.2 API (JDK 25, --release 21)
+        run: ./gradlew clean test --console=plain -PpaperApi=io.papermc.paper:paper-api:26.2.build.135-stable -PpaperJvmVersion=25 -PjavaCompiler="${{ steps.jdk25.outputs.path }}/bin/javac" -PtestJavaExecutable="${{ steps.jdk25.outputs.path }}/bin/java"
+
+      - name: Rebuild Release Jar (Paper 1.21.4 API, Java 21)
+        run: ./gradlew clean pluginJar --console=plain
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
@@ -54,7 +70,12 @@ jobs:
           body: |
             ## HybridAC v1.0.0
 
-            Готовый скомпилированный плагин HybridAC для серверов Minecraft (Paper / Purpur / Folia 1.16.5–1.21.x).
+            Готовый скомпилированный плагин HybridAC для серверов Minecraft (Paper / Purpur / Folia 1.16.5–26.2).
+
+            ### Требования Java:
+            - Байткод плагина: **Java 21**.
+            - Для серверов **1.16.5–1.21.x**: **Java 21+**.
+            - Для серверов **26.1–26.2**: **Java 25**.
 
             ### Как установить:
             1. Скачайте файл **`hybridac-plugin-1.0.0.jar`** ниже в блоке **Assets**.

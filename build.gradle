@@ -15,10 +15,25 @@ repositories {
     }
 }
 
+def paperApiCoord = providers.gradleProperty('paperApi').getOrElse('io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT')
+def paperJvmVersion = providers.gradleProperty('paperJvmVersion').getOrElse('21').toInteger()
+def javaCompilerExecutable = providers.gradleProperty('javaCompiler').orNull
+def testJavaExecutable = providers.gradleProperty('testJavaExecutable').orNull
+
 java {
     sourceCompatibility = JavaVersion.VERSION_21
     targetCompatibility = JavaVersion.VERSION_21
     withSourcesJar()
+}
+
+if (paperJvmVersion > 21) {
+    ['compileClasspath', 'testCompileClasspath', 'testRuntimeClasspath'].each { configName ->
+        configurations.named(configName).configure {
+            attributes {
+                attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, paperJvmVersion)
+            }
+        }
+    }
 }
 
 configurations {
@@ -27,7 +42,7 @@ configurations {
 }
 
 dependencies {
-    compileOnly 'io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT'
+    compileOnly paperApiCoord
     compileOnly 'me.clip:placeholderapi:2.11.6'
 
     shade 'com.fasterxml.jackson.core:jackson-databind:2.17.2'
@@ -36,12 +51,16 @@ dependencies {
     shade 'com.zaxxer:HikariCP:5.1.0'
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
-    testImplementation 'io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT'
+    testImplementation paperApiCoord
 }
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
     options.release = 21
+    if (javaCompilerExecutable != null && !javaCompilerExecutable.isBlank()) {
+        options.fork = true
+        options.forkOptions.executable = javaCompilerExecutable
+    }
 }
 
 tasks.processResources {
@@ -53,6 +72,10 @@ tasks.processResources {
 
 tasks.test {
     useJUnitPlatform()
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+    if (testJavaExecutable != null && !testJavaExecutable.isBlank()) {
+        executable = testJavaExecutable
+    }
 }
 
 tasks.jar {
