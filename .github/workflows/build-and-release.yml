@@ -22,14 +22,21 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up JDK 25
+      - name: Set up JDK 16 (Zulu)
+        id: jdk16
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '16'
+
+      - name: Set up JDK 25 (Temurin)
         id: jdk25
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - name: Set up JDK 21
+      - name: Set up JDK 21 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -41,16 +48,77 @@ jobs:
       - name: Make Gradlew Executable
         run: chmod +x gradlew
 
-      - name: Test (JDK 21) & Build Plugin Jar
-        run: ./gradlew test pluginJar --console=plain
+      - name: Test (JDK 21) & Build Java 16 Plugin Jar
+        run: ./gradlew clean test pluginJar --console=plain
+
+      - name: Verify Java 16 Bytecode Version in Release Jar
+        run: |
+          python3 - <<'PY'
+          import struct, sys, zipfile
+          jar = "build/libs/hybridac-plugin-1.0.0.jar"
+          bad = []
+          checked = 0
+          with zipfile.ZipFile(jar) as zf:
+              for name in zf.namelist():
+                  if not name.endswith(".class") or name.startswith("META-INF/versions/"):
+                      continue
+                  data = zf.read(name)
+                  if len(data) < 8 or data[:4] != b"\xca\xfe\xba\xbe":
+                      continue
+                  major = struct.unpack(">H", data[6:8])[0]
+                  checked += 1
+                  if major > 60:
+                      bad.append((name, major))
+          print(f"CHECKED_CLASSES={checked} BAD_GT_60={len(bad)}")
+          if bad:
+              for item in bad[:20]:
+                  print("BAD:", item)
+              sys.exit(1)
+          PY
+
+      - name: Verify Release Jar Runtime on JDK 16 (SQLite, HikariCP, Jackson)
+        run: |
+          mkdir -p /tmp/hac-smoke16
+          cat > /tmp/hac-smoke16/Smoke16.java <<'EOF'
+          import com.hybridac.ml.MlClient;
+          import com.hybridac.model.Models.StatsSnapshot;
+          import com.hybridac.storage.SQLiteStorageService;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.util.Map;
+          import java.util.logging.Logger;
+
+          public class Smoke16 {
+              public static void main(String[] args) throws Exception {
+                  Path db = Path.of(args[0]);
+                  Files.deleteIfExists(db);
+                  try (SQLiteStorageService s = new SQLiteStorageService(db, Logger.getLogger("smoke16"))) {
+                      s.initialize();
+                      s.incrementCounter("total_ml_inferences", 3L);
+                      s.saveModelMetadata("Hybrid 1 Mini", "2026-12-25T16:00:00Z");
+                  }
+                  try (SQLiteStorageService s = new SQLiteStorageService(db, Logger.getLogger("smoke16"))) {
+                      s.initialize();
+                      StatsSnapshot snap = s.loadStatsSnapshot();
+                      if (snap.totalMlInferences() != 3L || !"Hybrid 1 Mini".equals(snap.lastModelVersion())) {
+                          throw new AssertionError("Unexpected snapshot: " + snap);
+                      }
+                  }
+                  String json = MlClient.createObjectMapper().writeValueAsString(Map.of("ok", true));
+                  System.out.println("SHADED_JDK16_OK JAVA=" + Runtime.version() + " JSON=" + json);
+              }
+          }
+          EOF
+          "${{ steps.jdk16.outputs.path }}/bin/javac" -cp build/libs/hybridac-plugin-1.0.0.jar /tmp/hac-smoke16/Smoke16.java
+          "${{ steps.jdk16.outputs.path }}/bin/java" -cp /tmp/hac-smoke16:build/libs/hybridac-plugin-1.0.0.jar Smoke16 /tmp/hac-smoke16/smoke.db
 
       - name: Verify Tests on JDK 25 (Paper 1.21.4 API)
         run: ./gradlew test --rerun-tasks --console=plain -PtestJavaExecutable="${{ steps.jdk25.outputs.path }}/bin/java"
 
-      - name: Verify Compile & Tests on Paper 26.2 API (JDK 25, --release 21)
+      - name: Verify Compile & Tests on Paper 26.2 API (JDK 25, --release 16)
         run: ./gradlew clean test --console=plain -PpaperApi=io.papermc.paper:paper-api:26.2.build.135-stable -PpaperJvmVersion=25 -PjavaCompiler="${{ steps.jdk25.outputs.path }}/bin/javac" -PtestJavaExecutable="${{ steps.jdk25.outputs.path }}/bin/java"
 
-      - name: Rebuild Release Jar (Paper 1.21.4 API, Java 21)
+      - name: Rebuild Release Jar (Paper 1.21.4 API, Java 16)
         run: ./gradlew clean pluginJar --console=plain
 
       - name: Upload Build Artifact
@@ -73,15 +141,21 @@ jobs:
             Готовый скомпилированный плагин HybridAC для серверов Minecraft (Paper / Purpur / Folia 1.16.5–26.2).
 
             ### Требования Java:
-            - Байткод плагина: **Java 21**.
-            - Для серверов **1.16.5–1.21.x**: **Java 21+**.
+            - Байткод плагина: **Java 16** (`major version 60`).
+            - Для серверов **1.16.5–1.17.x**: **Java 16+**.
+            - Для серверов **1.18–1.20.4**: **Java 17+**.
+            - Для серверов **1.20.5–1.21.11**: **Java 21+**.
             - Для серверов **26.1–26.2**: **Java 25**.
+
+            ### Зависимости:
+            - **ProtocolLib не требуется.**
+            - **PlaceholderAPI** — опционально (`softdepend`).
+            - Jackson `2.17.2`, SQLite JDBC `3.46.0.1`, HikariCP `5.1.0`, SLF4J API `1.7.36` уже вшиты внутрь JAR.
 
             ### Как установить:
             1. Скачайте файл **`hybridac-plugin-1.0.0.jar`** ниже в блоке **Assets**.
             2. Поместите его в папку `plugins/` вашего сервера.
             3. Запустите сервер и выполните `/hac auth <код-из-кабинета>` для привязки к сайту.
-            4. ProtocolLib больше не требуется.
           files: build/libs/*.jar
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

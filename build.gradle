@@ -21,12 +21,12 @@ def javaCompilerExecutable = providers.gradleProperty('javaCompiler').orNull
 def testJavaExecutable = providers.gradleProperty('testJavaExecutable').orNull
 
 java {
-    sourceCompatibility = JavaVersion.VERSION_21
-    targetCompatibility = JavaVersion.VERSION_21
+    sourceCompatibility = JavaVersion.VERSION_16
+    targetCompatibility = JavaVersion.VERSION_16
     withSourcesJar()
 }
 
-if (paperJvmVersion > 21) {
+if (paperJvmVersion > 16) {
     ['compileClasspath', 'testCompileClasspath', 'testRuntimeClasspath'].each { configName ->
         configurations.named(configName).configure {
             attributes {
@@ -56,7 +56,7 @@ dependencies {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
-    options.release = 21
+    options.release = 16
     if (javaCompilerExecutable != null && !javaCompilerExecutable.isBlank()) {
         options.fork = true
         options.forkOptions.executable = javaCompilerExecutable
@@ -72,7 +72,6 @@ tasks.processResources {
 
 tasks.test {
     useJUnitPlatform()
-    jvmArgs '--enable-native-access=ALL-UNNAMED'
     if (testJavaExecutable != null && !testJavaExecutable.isBlank()) {
         executable = testJavaExecutable
     }

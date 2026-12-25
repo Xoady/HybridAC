@@ -5,9 +5,16 @@
 > **[Скачать последний JAR](https://github.com/Xoady/HybridAC/releases/latest)** — поместите `hybridac-plugin-1.0.0.jar` в папку `plugins/` и привяжите сервер командой `/hac auth <код>`.
 
 ## Требования Java
-- **Байткод плагина:** Java 21 (`options.release = 21`).
-- **Paper / Purpur / Folia `1.16.5–1.21.x`:** Java 21+.
-- **Paper / Purpur / Folia `26.1–26.2`:** Java 25 (JAR собран под Java 21 и работает на Java 25).
+- **Байткод плагина:** Java 16 (`options.release = 16`, class major version `60`).
+- **Paper / Purpur / Folia `1.16.5–1.17.x`:** Java 16+.
+- **Paper / Purpur / Folia `1.18–1.20.4`:** Java 17+.
+- **Paper / Purpur / Folia `1.20.5–1.21.11`:** Java 21+.
+- **Paper / Purpur / Folia `26.1–26.2`:** Java 25 (JAR собран под Java 16 и работает на Java 16–25).
+
+## Зависимости
+- **Внешние (`compileOnly`, в JAR не входят):** `io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT` (API сервера), `me.clip:placeholderapi:2.11.6` (опционально, `softdepend`). `ProtocolLib` не требуется.
+- **Внутри JAR (`shade`, ставить отдельно не нужно):** `jackson-databind:2.17.2` (+ `jackson-core`, `jackson-annotations`), `jackson-datatype-jsr310:2.17.2`, `sqlite-jdbc:3.46.0.1` (с нативами), `HikariCP:5.1.0` (+ `slf4j-api:1.7.36`).
+- **Только тесты (`testImplementation`):** `org.junit.jupiter:junit-jupiter:5.10.2`, `paper-api`.
 
 ## Возможности
 - **ML-анализ PvP:** сбор кинематики ударов и вращений камеры (`yaw`/`pitch` с нормализацией на `dt`, `aim_error`, raycast по `BoundingBox` цели, скользящий CPS за 1 с) и асинхронная отправка окон на ML-шлюз без блокировки игрового тика.
